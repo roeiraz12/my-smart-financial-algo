@@ -1,0 +1,7 @@
+* text=auto
+# Sample exports are fixtures: keep their bytes (line endings, BOM) exactly.
+sample-data/** -text
+*.xlsx binary
+*.png binary
+*.gif binary
+*.ico binary

@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html lang="he" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>אין חיבור</title>
+<meta name="theme-color" content="#0f1419">
+<link rel="stylesheet" href="/css/tokens.css">
+<link rel="stylesheet" href="/css/base.css">
+<link rel="stylesheet" href="/css/components.css">
+</head>
+<body>
+<main style="display:grid;place-items:center;min-height:100dvh;text-align:center">
+  <div class="stack" style="max-width:340px">
+    <h1 style="font-size:20px">אין חיבור לשרת</h1>
+    <p class="muted">
+      האפליקציה קוראת את הקבצים במחשב, ולכן היא זקוקה לשרת שירוץ.
+      בדוק שהמחשב פועל ושהשרת עלה.
+    </p>
+    <div class="card" style="text-align:start">
+      <div class="faint" style="margin-block-end:6px">הפעלה מחדש במחשב:</div>
+      <code>.\.venv\Scripts\python.exe -m uvicorn app.main:app --host 0.0.0.0 --port 8000</code>
+    </div>
+    <button class="btn btn-primary" onclick="location.replace('/')">נסה שוב</button>
+  </div>
+</main>
+</body>
+</html>

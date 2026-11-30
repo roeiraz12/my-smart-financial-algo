@@ -1,0 +1,39 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements*.txt
+
+      - name: Install
+        run: python -m pip install -r requirements-dev.txt
+
+      - name: Generate synthetic sample data
+        run: python scripts/make_sample_data.py --out "$RUNNER_TEMP/sample-data"
+
+      - name: Tests
+        run: python -m pytest -q
+
+      - name: Smoke-test the server on the sample data
+        env:
+          BUDGET_DATA_DIR: ${{ runner.temp }}/sample-data
+        run: |
+          python -m uvicorn app.main:app --port 8000 &
+          for i in $(seq 1 30); do curl -sf http://127.0.0.1:8000/api/health && break; sleep 1; done
+          curl -sf -X POST -H 'Content-Type: application/json' -d '{}' http://127.0.0.1:8000/api/parse > /dev/null
+          curl -sf http://127.0.0.1:8000/api/reconcile | python -c "import json,sys; j=json.load(sys.stdin); assert j['covered_issuers']==['card_a','card_b'], j"

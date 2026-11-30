@@ -1,0 +1,50 @@
+/* Reset + RTL contract.
+   Rule: logical properties only (margin-inline-start, inset-inline-end,
+   text-align: start). There is not a single [dir="rtl"] override block in this
+   stylesheet, and flex row already reverses under RTL -- do not "fix" it. */
+
+*, *::before, *::after { box-sizing: border-box; }
+* { margin: 0; padding: 0; }
+
+html {
+  -webkit-text-size-adjust: 100%;
+  background: var(--bg-deep);
+}
+
+body {
+  font-family: var(--font);
+  font-size: 16px;
+  line-height: 1.45;
+  color: var(--text);
+  background: var(--bg-deep);
+  min-height: 100dvh;
+  overscroll-behavior-y: contain;
+  -webkit-font-smoothing: antialiased;
+}
+
+button, input, select, textarea { font: inherit; color: inherit; }
+button { background: none; border: none; cursor: pointer; }
+ul, ol { list-style: none; }
+a { color: var(--accent); }
+
+/* Every amount, date, percent, score and card number goes in .num.
+   Without the isolation, the shekel sign and decimal separator migrate to the
+   wrong end of the string when adjacent to Hebrew. */
+.num {
+  direction: ltr;
+  unicode-bidi: isolate;
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: "tnum";
+}
+
+:focus-visible { outline: none; box-shadow: var(--focus); border-radius: var(--radius-sm); }
+
+.sr {
+  position: absolute; width: 1px; height: 1px;
+  padding: 0; margin: -1px; overflow: hidden;
+  clip: rect(0 0 0 0); white-space: nowrap; border: 0;
+}
+
+/* The only justified direction override in the app: a chevron that must point
+   "forward" needs mirroring, since it is one glyph used both ways. */
+[dir="rtl"] .chev { transform: scaleX(-1); }

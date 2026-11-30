@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <!-- Background bleeds to all four edges: Android crops this to a circle of
+       80% diameter, so the glyph stays inside the centre ~409px. -->
+  <rect width="512" height="512" fill="#0f1419"/>
+  <g transform="translate(256 256) scale(0.7) translate(-256 -256)">
+    <rect x="102" y="245" width="61" height="112" rx="14" fill="#22a05e"/>
+    <rect x="194" y="194" width="61" height="163" rx="14" fill="#22a05e"/>
+    <rect x="287" y="102" width="61" height="255" rx="14" fill="#4ade80"/>
+    <rect x="84" y="357" width="284" height="28" fill="#4ade80"/>
+  </g>
+</svg>

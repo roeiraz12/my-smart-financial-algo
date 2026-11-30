@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<!-- data-theme="light": the app is always light. A phone left on the
+     system-wide dark theme was turning the whole budget dark, which is not
+     what this is for. The dark tokens stay in tokens.css behind this
+     attribute in case it is ever wanted back. -->
+<html lang="he" dir="rtl" data-theme="light">
+<head>
+<meta charset="utf-8">
+<!-- interactive-widget=resizes-content: without it the Android keyboard
+     covers the fixed bottom action bar. -->
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<title>תקציב אישי</title>
+<meta name="description" content="ניהול תקציב חודשי לפי מחזורי 15 לחודש">
+<!-- Needed for the first paint, before the manifest is parsed. -->
+<meta name="theme-color" content="#eef1f6">
+<meta name="color-scheme" content="light">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/icons/icon.svg">
+<link rel="icon" type="image/png" sizes="32x32" href="/icons/favicon-32.png">
+<!-- iOS ignores manifest icons entirely; this is the only path there. -->
+<link rel="apple-touch-icon" href="/icons/apple-touch-icon-180.png">
+<link rel="stylesheet" href="/css/tokens.css?v=14">
+<link rel="stylesheet" href="/css/base.css?v=14">
+<link rel="stylesheet" href="/css/components.css?v=14">
+</head>
+<body>
+<div id="app">
+  <header class="topbar">
+    <button class="iconbtn" id="nav-back" hidden aria-label="חזור">
+      <svg class="chev" width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+        <path d="M15 5l-7 7 7 7" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+      </svg>
+    </button>
+    <h1 id="title">תקציב אישי</h1>
+    <div id="topbar-action" class="row"></div>
+  </header>
+  <main id="view"><div class="spinner" role="status" aria-label="טוען"></div></main>
+  <div id="bottom"></div>
+</div>
+
+<!-- Outside the view root, so it survives a re-render. -->
+<div id="toast" role="status" aria-live="polite" hidden>
+  <span class="msg"></span>
+  <button class="btn btn-sm" id="toast-action" hidden></button>
+</div>
+
+<script type="module" src="/js/main.js?v=14"></script>
+</body>
+</html>

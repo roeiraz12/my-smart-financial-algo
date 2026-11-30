@@ -1,0 +1,33 @@
+# Real financial data never leaves this machine.
+data/
+demo-data/
+issuers.json
+
+# Anything the app writes if it is ever pointed straight at sample-data/.
+sample-data/archive/
+sample-data/backups/
+sample-data/logs/
+sample-data/uploads/
+sample-data/*.sqlite3
+
+# Databases, logs, Excel lock files
+*.sqlite3
+*.sqlite3-journal
+*.sqlite3-wal
+*.sqlite3-shm
+*.log
+~$*
+
+# Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Editors / tooling
+.vscode/
+.idea/
+.claude/
+.DS_Store
+Thumbs.db
