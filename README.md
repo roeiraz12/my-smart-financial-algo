@@ -6,6 +6,8 @@
 
 אפליקציית PWA בעברית, מותאמת לנייד, שרצה כולה על המחשב הביתי: קוראת את קובץ העובר ושב, את פירוט עסקאות האשראי ואת קובץ המילון באקסל, מחשבת מחזור תקציב מה-15 עד ה-15, מסווגת כל בית עסק (התאמה מדויקת, החלטות שנלמדו והתאמה חכמה לשמות דומים), מטפלת בחיובי אשראי כפולים, בזיכויים ובעסקאות בקליטה — ומציגה בדיקת התאמה שחייבת להתאזן עד האגורה.
 
+📘 **רוצים להתקין אצלכם?** [מדריך התקנה בעברית, צעד אחר צעד](docs/INSTALL-HE.md): התקנה, ניסיון על נתוני דמו, ומעבר לקבצים שלכם.
+
 </div>
 
 # My Smart Financial Algo
@@ -24,7 +26,8 @@
 
 > **No hosted demo — on purpose.** The app handles real bank statements, so it is built to run
 > only on your own machine (and your phone over your home Wi-Fi). Everything in this repository
-> runs out of the box on a fully synthetic data set: see [Run it locally](#run-it-locally).
+> runs out of the box on a fully synthetic data set: see [Run it locally](#run-it-locally)
+> (or the [step-by-step Hebrew install guide](docs/INSTALL-HE.md)).
 
 ---
 
