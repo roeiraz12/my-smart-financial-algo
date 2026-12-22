@@ -84,6 +84,11 @@ export function render(state) {
 
       <div class="card qcard">
         <div class="qamount num">${money(group.count > 1 ? group.total : group.amount)}</div>
+        ${
+          group.count > 1
+            ? `<div class="qamount-note">סכום <span class="num">${group.count}</span> עסקאות באותו בית עסק</div>`
+            : ''
+        }
         <div class="qdesc">${bdi(group.description)}</div>
         <div class="qmeta num">${esc(dayMonth(group.date))}${
           group.cards.length ? ` · ${esc(group.cards.join(' · '))}` : ''
@@ -92,9 +97,8 @@ export function render(state) {
           ${group.sources.map((s) => sourceChip(s)).join('')}
           ${
             group.count > 1
-              ? `<span class="chip chip-miss"><span class="num">${group.count}</span> עסקאות · <span class="num">${money(
-                  group.total
-                )}</span></span>`
+              ? `<span class="chip chip-repeat">⟳ <span class="num">${group.count}</span> עסקאות
+                   · <span class="num">${money(group.total)}</span></span>`
               : ''
           }
           ${group.flags
@@ -122,15 +126,18 @@ export function render(state) {
         }
       </div>
 
-      <select class="select ${preselect ? '' : 'placeholder'}" id="cat-select" aria-label="בחר קטגוריה">
-        <option value="">— בחר קטגוריה —</option>
+      <div class="catpick" role="radiogroup" aria-label="בחר קטגוריה">
         ${categories
           .map(
-            (c, i) =>
-              `<option value="${esc(c)}" ${c === preselect ? 'selected' : ''}>${i < 9 ? `${i + 1}. ` : ''}${esc(c)}</option>`
+            (c, i) => `
+          <button class="catpick-btn ${c === preselect ? 'is-on' : ''}" data-cat="${esc(c)}"
+                  role="radio" aria-checked="${c === preselect}">
+            ${i < 9 ? `<span class="catpick-key num">${i + 1}</span>` : ''}
+            <span class="catpick-name">${esc(c)}</span>
+          </button>`
           )
           .join('')}
-      </select>
+      </div>
 
       ${splitPanel(state, group, categories)}
 
@@ -274,8 +281,25 @@ export async function refresh(state) {
   });
 }
 
-function selectedCategory(root) {
-  return root.querySelector('#cat-select')?.value || '';
+function selectedCategory() {
+  return get().qCategory || '';
+}
+
+/* Highlight one category and enable the actions, without a re-render. */
+function pickCategory(root, name) {
+  poke({ qCategory: name });
+  for (const button of root.querySelectorAll('[data-cat]')) {
+    const on = button.dataset.cat === name;
+    button.classList.toggle('is-on', on);
+    button.setAttribute('aria-checked', String(on));
+  }
+  for (const id of ['act-remember', 'act-once']) {
+    const btn = root.querySelector(`#${id}`);
+    if (btn) {
+      btn.disabled = !name;
+      btn.setAttribute('aria-disabled', String(!name));
+    }
+  }
 }
 
 function bumpDone(delta) {
@@ -350,20 +374,6 @@ export function mount(root) {
   });
 
   root.addEventListener('change', (event) => {
-    if (event.target.id === 'cat-select') {
-      poke({ qCategory: event.target.value });
-      const enabled = Boolean(event.target.value);
-      for (const id of ['act-remember', 'act-once']) {
-        const btn = root.querySelector(`#${id}`);
-        if (btn) {
-          btn.disabled = !enabled;
-          btn.setAttribute('aria-disabled', String(!enabled));
-        }
-      }
-      event.target.classList.toggle('placeholder', !enabled);
-      return;
-    }
-
     if (event.target.id === 'split-target') {
       const next = { ...get(), splitTarget: event.target.value };
       const group = get().queue?.[get().qIndex];
@@ -384,6 +394,14 @@ export function mount(root) {
   root.addEventListener('click', async (event) => {
     const state = get();
     const group = state.queue?.[state.qIndex];
+
+    const cat = event.target.closest('[data-cat]');
+    if (cat) {
+      // Repainted in place rather than re-rendered: a full render would close
+      // the split sheet and move the buttons under the finger mid-tap.
+      pickCategory(root, cat.dataset.cat);
+      return;
+    }
 
     if (event.target.closest('#to-finalize')) return navigate('/finalize');
     if (event.target.closest('#to-summary')) return navigate('/summary');
@@ -479,7 +497,7 @@ export function mount(root) {
         return;
       }
 
-      const category = selectedCategory(root) || state.qCategory;
+      const category = selectedCategory() || state.qCategory;
       if (!category) {
         toast('בחר קטגוריה תחילה');
         return;
@@ -535,7 +553,7 @@ export function mount(root) {
           try {
             await api.assign({
               txn_ids: group.ids,
-              category: selectedCategory(root) || state.qCategory,
+              category: selectedCategory() || state.qCategory,
               write_dictionary: true,
               on_conflict: 'keep_existing',
             });
@@ -571,11 +589,10 @@ export function keydown(event, root) {
   if (tag === 'INPUT' || tag === 'TEXTAREA') return;
 
   if (event.key >= '1' && event.key <= '9' && tag !== 'SELECT') {
-    const select = root.querySelector('#cat-select');
-    const index = Number(event.key);
-    if (select && select.options[index]) {
-      select.selectedIndex = index;
-      select.dispatchEvent(new Event('change', { bubbles: true }));
+    const buttons = root.querySelectorAll('[data-cat]');
+    const button = buttons[Number(event.key) - 1];
+    if (button) {
+      pickCategory(root, button.dataset.cat);
       event.preventDefault();
     }
     return;

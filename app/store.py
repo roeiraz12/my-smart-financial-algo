@@ -195,6 +195,55 @@ def set_setting(key: str, value: Any) -> None:
         )
 
 
+# --- where the month starts -------------------------------------------------
+#
+# Two values per source. The ANCHOR is the transaction that opens the current
+# window; it is cleared whenever the window moves, because it describes that
+# window and no other. The CURSOR is the last transaction the previous
+# confirmed month included, and it is what lets the app propose next month's
+# start instead of asking from scratch every time.
+
+ANCHOR_SOURCES = ("bank", "credit")
+
+
+ANCHOR_EDGES = ("start", "end")
+
+
+def set_anchor(edge: str, source: str, txn_id: str | None) -> None:
+    key = f"{edge}_anchor_{source}"
+    if txn_id:
+        set_setting(key, txn_id)
+    else:
+        with connect() as conn:
+            conn.execute("DELETE FROM app_settings WHERE key = ?", (key,))
+
+
+def set_start_anchor(source: str, txn_id: str | None) -> None:
+    set_anchor("start", source, txn_id)
+
+
+def clear_start_anchors() -> None:
+    """Both edges, both files. They describe one window and no other."""
+    with connect() as conn:
+        conn.executemany(
+            "DELETE FROM app_settings WHERE key = ?",
+            [(f"{e}_anchor_{s}",) for e in ANCHOR_EDGES for s in ANCHOR_SOURCES],
+        )
+
+
+def set_anchor_cursor(source: str, txn_id: str | None) -> None:
+    key = f"anchor_cursor_{source}"
+    if txn_id:
+        set_setting(key, txn_id)
+    else:
+        with connect() as conn:
+            conn.execute("DELETE FROM app_settings WHERE key = ?", (key,))
+
+
+def get_anchor_cursor(source: str) -> str | None:
+    return get_setting(f"anchor_cursor_{source}")
+
+
 def all_settings() -> dict[str, str]:
     with connect() as conn:
         return {r["key"]: r["value"] for r in conn.execute("SELECT key, value FROM app_settings")}

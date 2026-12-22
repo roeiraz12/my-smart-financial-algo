@@ -11,7 +11,7 @@
  * balance as if it were today's.
  */
 
-const VERSION = 'v14';
+const VERSION = 'v19';
 const SHELL = `shell-${VERSION}`;
 
 const PRECACHE = [
@@ -19,10 +19,10 @@ const PRECACHE = [
   '/index.html',
   '/offline.html',
   '/manifest.webmanifest',
-  '/css/tokens.css?v=14',
-  '/css/base.css?v=14',
-  '/css/components.css?v=14',
-  '/js/main.js?v=14',
+  '/css/tokens.css?v=19',
+  '/css/base.css?v=19',
+  '/css/components.css?v=19',
+  '/js/main.js?v=19',
   '/js/store.js',
   '/js/api.js',
   '/js/router.js',
@@ -39,7 +39,7 @@ const PRECACHE = [
   '/js/views/dictionary.js',
   '/js/views/review-queue.js',
   '/js/views/summary.js',
-  '/js/views/category-detail.js',
+  '/js/views/ledger.js',
   '/js/views/server-down.js',
   '/icons/icon.svg',
   '/icons/icon-192.png',

@@ -106,15 +106,20 @@ def _with_footer_total(src, dst, delta):
     wb.save(dst)
 
 
-def test_credit_footer_that_omits_unbilled_rows(sample, tmp_path):
-    """Issuers leave reserved, not-yet-billed charges out of their own total."""
+def test_credit_footer_that_omits_reserved_rows(sample, tmp_path):
+    """Issuers leave reserved charges (`עסקה בקליטה`) out of their own total.
+
+    A gap that is exactly those rows means nothing is missing, so the checksum
+    reads as OK with the reason attached rather than as a failure.
+    """
     copy = tmp_path / "פירוט עסקאות וזיכויים.xlsx"
     _with_footer_total(sample["credit"], copy, 300.0 + 76.4)
     r = read_credit_xlsx(copy)
     ck = r.info["checksum"]
-    assert ck["ok"] is False and ck["explained_by"] == "unbilled"
+    assert ck["ok"] is True and ck["explained_by"] == "pending", ck
     assert ck["gap"] == pytest.approx(300.0 + 76.4)
-    assert any(w["code"] == "checksum_unbilled" for w in r.warnings)
+    assert ck["explained_rows"] == 2
+    assert any(w["code"] == "checksum_pending" for w in r.warnings)
 
 
 def test_credit_footer_mismatch_is_reported(sample, tmp_path):
@@ -148,3 +153,37 @@ def test_header_drift_is_tolerated(sample, tmp_path):
     assert r.info["header_row"] == 2
     assert any(w["code"] == "header_row_shifted" for w in r.warnings)
     assert r.info["rows_out"] == read_credit_xlsx(sample["credit"]).info["rows_out"]
+
+
+def test_an_installment_row_does_not_break_the_checksum(sample, tmp_path):
+    """The gap is tested against RESERVED rows, not against "no billing date".
+
+    An installment purchase also carries no billing date. On the real
+    statement two of them at ~2,076 each dragged the comparison from 102.30 to
+    4,254.80, so a perfectly healthy file reported a mismatch every month --
+    and a warning that cries wolf every month is one nobody reads.
+    """
+    import openpyxl
+
+    copy = tmp_path / "פירוט עסקאות וזיכויים.xlsx"
+    # The footer omits only the two reserved rows, as a real issuer's does.
+    _with_footer_total(sample["credit"], copy, 300.0 + 76.4)
+
+    wb = openpyxl.load_workbook(copy)
+    ws = wb.worksheets[0]
+    headers = [c.value for c in ws[2]]
+    billing_col = next(i for i, h in enumerate(headers, 1) if h and str(h).startswith("מועד"))
+    notes_col = next(i for i, h in enumerate(headers, 1) if h and "הערות" in str(h))
+    # An installment row: no billing date either, but the footer DOES count it.
+    victim = next(
+        r for r in range(3, ws.max_row + 1)
+        if ws.cell(r, billing_col).value and not ws.cell(r, notes_col).value
+    )
+    ws.cell(victim, billing_col).value = None
+    ws.cell(victim, notes_col).value = "עסקה ב-3 תשלומים"
+    wb.save(copy)
+
+    ck = read_credit_xlsx(copy).info["checksum"]
+    assert ck["explained_by"] == "pending", ck
+    assert ck["ok"] is True, ck
+    assert ck["explained_rows"] == 2, "only the reserved rows explain the gap"

@@ -118,7 +118,7 @@ export function render(state) {
 export function bottom() {
   return `
     <div class="bottombar">
-      <button class="btn btn-primary" id="cash-done">המשך לסיכום</button>
+      <button class="btn btn-primary" id="cash-done">המשך להכנסות</button>
     </div>`;
 }
 
@@ -128,7 +128,7 @@ export async function refresh() {
 
 export function mountBottom(el) {
   el.addEventListener('click', (event) => {
-    if (event.target.closest('#cash-done')) navigate('/summary');
+    if (event.target.closest('#cash-done')) navigate('/income');
   });
 }
 
@@ -163,7 +163,7 @@ export function mount(root) {
   });
 
   root.addEventListener('click', async (event) => {
-    if (event.target.closest('#cash-done')) return navigate('/summary');
+    if (event.target.closest('#cash-done')) return navigate('/income');
 
     const dir = event.target.closest('[data-dir]');
     if (dir) {

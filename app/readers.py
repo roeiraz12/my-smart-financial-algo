@@ -14,7 +14,7 @@ from typing import Any
 
 import pandas as pd
 
-from .config import BANK_HEADER_TOKENS, ENCODING_CHAIN, settings
+from .config import BANK_HEADER_TOKENS, ENCODING_CHAIN, PENDING_NOTE_PATTERNS, settings
 from .discovery import (
     BANK_COLS,
     CREDIT_COLS,
@@ -545,21 +545,36 @@ def read_credit_xlsx(
             gap = round(parsed_total - file_total, 2)
             checksum["gap"] = gap
 
-            # The issuer's own total leaves out transactions it has not billed
-            # yet -- the immediate-debit ones that carry no billing date. When
-            # the gap is exactly those rows, nothing is missing, so say that
-            # instead of implying rows failed to parse.
-            unbilled = out[out["billing_date"].isna()]
-            unbilled_sum = round(float(unbilled["amount_signed"].sum()), 2)
-            if unbilled_sum and abs(gap - unbilled_sum) <= 0.01:
-                checksum["explained_by"] = "unbilled"
+            # The issuer's own total leaves out the transactions it has only
+            # RESERVED -- the ones whose notes say `עסקה בקליטה`. When the gap
+            # is exactly those rows nothing is missing, so say that instead of
+            # implying rows failed to parse.
+            #
+            # Tested against the pending rows, NOT against "has no billing
+            # date". Those are not the same set: an installment purchase also
+            # carries no billing date, and on a real file two of them at
+            # ~2,076 each dragged the comparison from 102.30 to 4,254.80, so a
+            # perfectly healthy statement reported a mismatch every month. A
+            # warning that cries wolf every month is one nobody reads.
+            pending = out[
+                out["notes"].map(
+                    lambda v: any(p in normalize_text(v) for p in PENDING_NOTE_PATTERNS)
+                    if v is not None
+                    else False
+                )
+            ]
+            pending_sum = round(float(pending["amount_signed"].sum()), 2)
+            if pending_sum and abs(gap - pending_sum) <= 0.01:
+                checksum["explained_by"] = "pending"
+                checksum["ok"] = True
+                checksum["explained_rows"] = int(len(pending))
                 warnings.append(
                     {
-                        "code": "checksum_unbilled",
+                        "code": "checksum_pending",
                         "message": (
                             f"סכום הקובץ ({file_total:,.0f}) אינו כולל "
-                            f"{len(unbilled)} עסקאות חיוב מיידי בסך {unbilled_sum:,.0f} "
-                            "שטרם חויבו — כולן נטענו ונכללות בסיכום"
+                            f"{len(pending)} עסקאות בקליטה בסך {pending_sum:,.0f} — "
+                            "כולן נטענו ונכללות בסיכום"
                         ),
                     }
                 )

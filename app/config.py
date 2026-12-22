@@ -40,7 +40,10 @@ SCHEMA_VERSION = "1"
 # Categories found in מילון.xlsx are unioned with this list (extras appended),
 # so a category added in Excel can never go missing -- and the ones here exist
 # immediately without needing a mapping row.
-CATEGORY_ORDER: tuple[str, ...] = (
+# The defaults are generic placeholders that match sample-data/. A household's
+# real category names are personal, so they belong in `<data dir>/categories.json`
+# (a JSON list, or {"categories": [...]}), which is never committed.
+DEFAULT_CATEGORY_ORDER: tuple[str, ...] = (
     "מכולת",
     "שכירות",
     "כיס אישי א",
@@ -56,6 +59,24 @@ CATEGORY_ORDER: tuple[str, ...] = (
     "ילדים",
     "הוצאות חד פעמיות",
 )
+CATEGORIES_FILE = DATA_DIR / "categories.json"
+
+
+def _load_categories() -> tuple[str, ...]:
+    if not CATEGORIES_FILE.is_file():
+        return DEFAULT_CATEGORY_ORDER
+    try:
+        raw = json.loads(CATEGORIES_FILE.read_text(encoding="utf-8"))
+        items = raw["categories"] if isinstance(raw, dict) else raw
+        names = tuple(dict.fromkeys(str(x).strip() for x in items if str(x).strip()))
+        if not names:
+            raise ValueError("the list is empty")
+        return names
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        raise RuntimeError(f"{CATEGORIES_FILE} is not a valid category list: {exc}") from exc
+
+
+CATEGORY_ORDER: tuple[str, ...] = _load_categories()
 
 TOTAL_ROW_LABEL = 'סה"כ הוצאות רגילות'
 

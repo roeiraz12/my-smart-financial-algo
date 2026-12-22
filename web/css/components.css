@@ -551,3 +551,142 @@ code, .mono {
 .select-chip.is-deferred {
   color: var(--violet); background: var(--violet-bg); border-color: var(--violet);
 }
+
+/* ---------- picking the row a month starts on ---------- */
+
+.startrow {
+  display: flex; align-items: center; gap: 10px;
+  width: 100%; padding: 11px 12px; text-align: start;
+  border-block-end: 1px solid var(--line);
+  min-height: var(--tap);
+}
+.startrow:last-child { border-block-end: none; }
+.startrow:active { background: var(--surface-2); }
+.startrow.is-picked { background: rgba(14, 159, 110, 0.08); }
+.startrow-mark { flex: 0 0 auto; font-size: 15px; color: var(--line-strong); }
+.startrow.is-picked .startrow-mark { color: var(--accent); }
+.startrow-main { flex: 1; min-width: 0; }
+.startrow-desc { display: block; font-size: 14px; overflow-wrap: break-word; }
+.startrow-meta { display: block; font-size: 11.5px; color: var(--text-faint); margin-block-start: 2px; }
+.startrow-amount { flex: 0 0 auto; font-size: 14px; font-weight: 600; white-space: nowrap; }
+/* Everything above the chosen row is what the anchor cuts away. */
+.startrow.is-picked ~ .startrow:not(.is-picked) { opacity: 1; }
+
+/* ---------- the start row, folded into the month screen ---------- */
+
+.startfile { border-block-start: 1px solid var(--line); margin-block-start: 12px; padding-block-start: 12px; }
+.startfile:first-of-type { border-block-start: none; }
+.startfile-head { display: flex; align-items: center; gap: 10px; }
+.startfile-text { flex: 1; min-width: 0; }
+.startfile-name { display: block; font-size: 14px; font-weight: 600; }
+.startfile-now { display: block; font-size: 12.5px; color: var(--text-dim); margin-block-start: 2px;
+                 overflow-wrap: break-word; }
+.startfile-note { font-size: 12px; color: var(--text-faint); margin-block-start: 8px; }
+.startfile .btn-sm { flex: 0 0 auto; }
+
+/* ---------- did every row get looked at ---------- */
+
+.coverage {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 12px 14px;
+}
+.coverage-top { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.coverage-lead {
+  flex: 1; min-width: 0; text-align: start;
+  font-size: 14px; font-weight: 600; color: var(--text);
+}
+.coverage-lead.is-quiet { font-weight: 400; color: var(--text-dim); }
+.coverage-sub { font-size: 12px; color: var(--text-faint); margin-block-start: 6px; }
+.coverage-open {
+  font-size: 12.5px; color: var(--warn); font-weight: 600; margin-block-start: 6px;
+}
+
+/* ---------- the ledger screens ---------- */
+
+.ledger-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
+.ledger-title { font-size: 19px; font-weight: 700; }
+.ledger-sum { font-size: 22px; font-weight: 700; }
+
+.ledger-chips { display: flex; gap: 8px; flex-wrap: wrap; }
+.ledger-chip {
+  padding: 7px 12px; min-height: 38px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--line-strong);
+  background: var(--surface);
+  color: var(--text-dim);
+  font-size: 13px; font-weight: 600;
+}
+.ledger-chip.is-on { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+
+.catgroup + .catgroup { margin-block-start: 10px; }
+.catgroup .group-head { background: none; border: none; }
+.group-chev { flex: 0 0 auto; color: var(--text-faint); font-size: 15px; }
+.catrow.is-static:active { background: none; }
+
+/* Two edges per file: where the month starts and where it ends. */
+.startedge { margin-block-start: 10px; }
+.startedge + .startedge { border-block-start: 1px dashed var(--line); padding-block-start: 10px; }
+.startedge-label { display: block; font-size: 12px; font-weight: 700; color: var(--accent); }
+.startfile .startfile-name { margin-block-end: 2px; }
+
+/* Three adjacent rows, and arrows to walk the file past them. */
+.pager { display: flex; align-items: stretch; gap: 8px; margin-block-start: 8px; }
+.pager-rows {
+  flex: 1; min-width: 0;
+  background: var(--surface); border: 1px solid var(--line);
+  border-radius: var(--radius-sm); overflow: hidden;
+}
+.pager-btn {
+  flex: 0 0 40px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--text-dim);
+  font-size: 20px; line-height: 1;
+}
+.pager-btn:disabled { opacity: 0.3; }
+.pager-btn:not(:disabled):active { background: var(--surface-2); }
+.out-of-range { color: var(--warn); font-weight: 600; }
+
+/* ---------- categories as buttons, not a dropdown ---------- */
+/* Two taps became one: a native picker costs an open, a scroll and a close,
+   and hides the whole list until you ask for it. */
+.catpick {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+.catpick-btn {
+  display: flex; align-items: center; gap: 6px;
+  min-height: 46px; padding: 8px 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 13.5px; font-weight: 600;
+  text-align: start;
+}
+.catpick-btn.is-on {
+  background: var(--accent); border-color: var(--accent); color: var(--accent-ink);
+}
+.catpick-btn:not(.is-on):active { background: var(--surface-2); }
+.catpick-name { flex: 1; min-width: 0; overflow-wrap: anywhere; line-height: 1.2; }
+.catpick-key {
+  flex: 0 0 auto; font-size: 10.5px; font-weight: 700; opacity: 0.45;
+  border: 1px solid currentColor; border-radius: 4px; padding: 0 3px;
+}
+@media (hover: none) { .catpick-key { display: none; } }
+
+/* A merchant that charged more than once this month: say it loudly, because
+   the card shows one combined figure and that is easy to misread as one buy. */
+.chip-repeat {
+  color: var(--accent-ink); background: var(--accent-dim); border-color: var(--accent-dim);
+}
+.qamount-note { font-size: 12px; color: var(--accent); font-weight: 600; margin-block-start: 2px; }
+.txn-repeat {
+  font-size: 11px; font-weight: 700; color: var(--accent);
+  border: 1px solid var(--accent-dim); border-radius: var(--radius-pill);
+  padding: 1px 7px; margin-inline-start: 6px; white-space: nowrap;
+}

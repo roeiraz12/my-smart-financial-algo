@@ -513,10 +513,121 @@ def set_active_range(start: date, end: date) -> None:
     store.set_setting("range_start", start.isoformat())
     store.set_setting("range_end", end.isoformat())
     settings.range_start, settings.range_end = start.isoformat(), end.isoformat()
+    # The anchors belong to the window they were chosen in. Moving the window
+    # must not silently keep cutting the new month at last month's row.
+    store.clear_start_anchors()
 
 
-def range_rows(state: ParsedState) -> pd.DataFrame:
-    """Only the rows inside the chosen window."""
+# --- where the month starts -------------------------------------------------
+#
+# A date alone cannot say where a month begins. Around the 14th-16th the card
+# statement holds several transactions and only the person who made them knows
+# which one opens the new month: the same date can carry the tail of one month
+# and the head of the next. So the window's START may additionally be pinned to
+# a specific transaction, per source, and everything before it in reading order
+# is left out even when its date falls inside the range. The END stays the
+# range's end.
+#
+# The anchor is stored as a transaction id -- a content hash -- not a row
+# number. Row numbers move every time the statement is exported again; the hash
+# does not.
+
+def _order_within_source(frame: pd.DataFrame) -> pd.Series:
+    """A stable reading order, matching how the file itself is laid out.
+
+    Both exports are newest-first, so file_row DESCENDING is chronological. It
+    is derived rather than assumed: a future export that runs oldest-first
+    would otherwise be ordered backwards and the anchor would keep the wrong
+    half of the month.
+    """
+    if frame.empty:
+        return pd.Series([], dtype=float)
+    rows = frame["file_row"].astype(float)
+    dates = pd.to_datetime(frame["basis_date"], errors="coerce").astype("int64")
+    direction = 1.0
+    if len(frame) > 2 and rows.nunique() > 1:
+        correlation = rows.corr(dates)
+        if pd.notna(correlation) and correlation < 0:
+            direction = -1.0
+    return rows * direction
+
+
+def order_key(df: pd.DataFrame) -> pd.DataFrame:
+    """`_order` per row: the position the user sees when picking a start row."""
+    out = df.copy()
+    out["_order"] = 0.0
+    for source, group in out.groupby("source"):
+        out.loc[group.index, "_order"] = _order_within_source(group)
+    return out
+
+
+def anchors(edge: str) -> dict[str, str]:
+    """The stored first (or last) transaction of the month, per source."""
+    stored = {}
+    for source in store.ANCHOR_SOURCES:
+        value = store.get_setting(f"{edge}_anchor_{source}")
+        if value:
+            stored[source] = value
+    return stored
+
+
+def start_anchors() -> dict[str, str]:
+    return anchors("start")
+
+
+def end_anchors() -> dict[str, str]:
+    return anchors("end")
+
+
+def _edge_order(ordered: pd.DataFrame, txn_id: str | None) -> float | None:
+    """Where an anchor sits in reading order, or None if it is not in the data."""
+    if not txn_id:
+        return None
+    found = ordered[ordered["id"] == txn_id]
+    return float(found.iloc[0]["_order"]) if not found.empty else None
+
+
+def bounded_rows(
+    df: pd.DataFrame,
+    window: tuple[date, date],
+    starts: dict[str, str],
+    ends: dict[str, str],
+) -> pd.DataFrame:
+    """The month, per source, between whichever bounds are set.
+
+    Each edge is independent: a bound is the anchor's position when one is
+    pinned, and the window's date when it is not. Both edges work the same
+    way on purpose -- an end anchor must be able to EXTEND the month past the
+    window's last date, not only shorten it. A transaction on the 16th can be
+    the last of this month even when the dates stop on the 15th, and filtering
+    by date first would have thrown it away before the anchor ever ran.
+    """
+    if df.empty:
+        return df
+    start, end = window
+    ordered = order_key(df)
+    keep = pd.Series(False, index=ordered.index)
+
+    for source, group in ordered.groupby("source"):
+        lo = _edge_order(group, starts.get(source))
+        hi = _edge_order(group, ends.get(source))
+        selected = pd.Series(True, index=group.index)
+        # An anchor that is not in the data at all falls back to its date,
+        # so a stale anchor can never silently empty a whole file.
+        selected &= (group["_order"] >= lo) if lo is not None else (group["basis_date"] >= start)
+        selected &= (group["_order"] <= hi) if hi is not None else (group["basis_date"] <= end)
+        keep.loc[group.index] = selected
+
+    return df[keep]
+
+
+def range_rows(state: ParsedState, *, anchored: bool = True) -> pd.DataFrame:
+    """Only the rows inside the chosen window.
+
+    `anchored=False` returns the window by date alone -- what the start-row
+    picker has to show, since the rows it offers are exactly the ones the
+    anchor would cut away.
+    """
     window = active_range(state)
     if window is None:
         return cycle_rows(state, state.selected_cycle)
@@ -524,7 +635,9 @@ def range_rows(state: ParsedState) -> pd.DataFrame:
     if state.df.empty:
         return state.df
     basis = state.df["basis_date"]
-    return state.df[(basis >= start) & (basis <= end)]
+    if not anchored:
+        return state.df[(basis >= start) & (basis <= end)]
+    return bounded_rows(state.df, (start, end), start_anchors(), end_anchors())
 
 
 def last_filled_date(state: ParsedState) -> date | None:

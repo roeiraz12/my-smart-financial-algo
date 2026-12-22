@@ -113,7 +113,16 @@ export const api = {
   getRange: () => request('/api/range'),
   setRange: (start, end) => request('/api/range', { method: 'PUT', body: { start, end } }),
 
+  startRows: (start, end) => request('/api/start-rows', { params: { start, end } }),
+  setStartRows: (anchors) => request('/api/start-rows', { method: 'PUT', body: anchors }),
+
   clearWindow: () => request('/api/range/decisions', { method: 'DELETE' }),
+
+  setAmount: (txnId, amount) =>
+    request(`/api/transactions/${encodeURIComponent(txnId)}/amount`, {
+      method: 'PUT',
+      body: { amount },
+    }),
 
   finalize: () => request('/api/finalize'),
   setFinalAmount: (txnId, amount) =>

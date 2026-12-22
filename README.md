@@ -146,8 +146,32 @@ All screenshots use the synthetic sample data (390×844 viewport, 2×).
 
 ## Features
 
-- **The monthly flow** — load files → choose the window (seeded with the latest 15th-to-15th span)
-  → review queue → month closing → cash → summary.
+- **The monthly flow** — load files → the month (window **and** the row each file starts on, one
+  screen) → review queue → month closing → cash → **income → expenses → summary**. A straight
+  line: the last three are steps, not drill-downs off the summary.
+- **Where the month starts and ends** — on the same screen as the window, because it is the same
+  question. A date cannot settle the boundary on its own: around the 14th-16th
+  the statement carries the tail of one month and the head of the next on the same days, and only
+  the person who spent the money knows which transaction opens the new one. The app offers that
+  band per file and the row you pick becomes the month's first transaction — everything before it
+  in reading order drops out even though its date is inside the window. The end still comes from
+  the window. The answer is kept as a **transaction id, a content hash rather than a row number**,
+  because row numbers move with every re-export; the app also remembers where the month stopped,
+  so next month it proposes the row that follows and asks you to confirm instead of asking blind.
+  If the new export no longer holds that row it says so and offers the band again rather than
+  guessing.
+
+  **Both edges work the same way**, and each is independent: a bound is the anchor's position
+  when one is pinned and the window's date when it is not. That symmetry is what lets an end
+  anchor **extend** the month past the window's last date — a transaction on the 16th can be the
+  last of a month whose dates stop on the 15th — rather than only shorten it. Filtering by date
+  first would have thrown that row away before the anchor ever ran. A month that would end before
+  it begins is refused. The end's proposal is the status quo (the last row the dates already
+  include), because last month's end says nothing about this month's: confirming it changes
+  nothing, and the only reason to touch it is to move the boundary. There is no "use the dates
+  instead" option: the picker already opens on the dates' own answer, so leaving it alone and
+  leaving it to the dates are the same thing. Rows the dates exclude are marked `מחוץ לטווח`, so
+  it is visible when a pick will move the month's total.
 - **Review queue** — one merchant per card, grouped across the month. Classify once and remember
   (*סווג הוצאה*), also write it into the Excel dictionary (*שמור וזכור להבא*), split across
   categories (*חלק הוצאה*, including "this part belongs to next month"), or ignore. Keyboard
@@ -156,8 +180,19 @@ All screenshots use the synthetic sample data (390×844 viewport, 2×).
   *reserved* card charge (`עסקה בקליטה`, e.g. a fuel pump's round hold) in the categories where it
   matters, and which category each refund comes off.
 - **Cash** — add cash spending or income that never reached a statement.
-- **Summary** — per-category totals (gated until nothing is unclassified), drill-down per category
-  with how each row got there, re-categorize / split / remove from any row, restore anything removed.
+- **Income, then expenses** — the two halves of the month in order. Income is listed on its own
+  (it takes no category) and any row can be removed. Expenses is the audit surface: every
+  classified row, grouped by category, each with move-category / split / remove, the weakest
+  automatic guesses hoisted to the top, and a filter for **who decided** — the app or you.
+- **Summary** — a readout of both (gated until nothing is unclassified): per-category totals, the
+  Excel copy, what was removed and what was pushed to next month, and the reconciliation.
+- **Did every row get looked at** — a strip under the headline leads with the number that is
+  actionable (how many rows the app decided, which opens that exact list) rather than the
+  reassuring one, and states what came in: rows read, income, expense, and the split identity
+  when a row was divided. Its verdict has three honest states — green only when the money
+  balances *and* every file was read whole and agrees with its own footer, grey when something
+  could not be verified, red for a real gap. A per-row "reviewed" tick is deliberately absent: a
+  tick set in October would survive a dictionary change in November and quietly become a lie.
 - **Reconciliation (בדיקת התאמה)** — the audit trail behind the headline, plus `GET /api/reconcile`
   with per-issuer card-bill detail.
 - **Copy to Excel** — one number per line in a fixed category order, so it pastes into a budget
@@ -225,7 +260,15 @@ itemized export stays in as an expense and appears in the review queue. The excl
 still shown on the reconciliation, and `GET /api/reconcile` compares each bill with the sum of the
 itemized rows billed that day. Issuer patterns live in `app/config.py` (generic `card_a`/`card_b`/
 `card_c` placeholders that match the sample data) and can be overridden with a private
-`<data dir>/issuers.json`:
+`<data dir>/issuers.json`.
+
+> **Without this file nothing is recognised as a card bill and every itemized month is counted
+> twice.** `config.py` ships generic placeholders that only match `sample-data/`. It is git-ignored
+> by design, so it does not travel with the repository: a fresh clone, or a project moved to a new
+> folder, needs it recreated before the first real parse. On this data the difference was
+> ₪10,483 against ₪20,847.
+
+The shape:
 
 ```json
 {"issuers": [
@@ -237,9 +280,15 @@ itemized rows billed that day. Issuer patterns live in `app/config.py` (generic 
 block and a net cash-flow figure. Credits that look like transfers between your own accounts are
 flagged. Bank income is matched exact-only: a salary has no business fuzzy-matching a grocery key.
 
-**Reserved card amounts.** A final amount per transaction is stored and applied *before* splits, so
-correcting a reserved figure and then splitting it divides the real money. Clearing the override
-brings the file's own amount back. Only categories in `FINAL_AMOUNT_CATEGORIES` are asked about.
+**What a transaction is worth to this month.** One amount per transaction is stored and applied
+*before* splits, so correcting a figure and then splitting it divides the real money. Clearing it
+brings the file's own amount back. Two quite different needs share the mechanism: a card hold the
+issuer has not settled (the round 300 a fuel pump reserves — only `FINAL_AMOUNT_CATEGORIES` are
+asked about on the closing screen), and a charge that was partly paid back, such as a shared
+grocery run someone reimbursed. **That reimbursement is not recorded as cash income**, which would
+inflate both sides of the month; the honest record is that the expense was smaller, so the amount
+itself is edited from the expenses screen and the original is kept only in the audit log. Refused
+on a split part, whose amount is defined by the split.
 
 **Fuzzy matching.** Exact dictionary match first, then `rapidfuzz.token_set_ratio` with
 `processor=None` (so the score is for exactly the string that is reported). Auto-apply needs 90;
@@ -341,8 +390,16 @@ also be uploaded from the app; tapping a file square lists the CSV/XLSX files in
 | `BUDGET_DATA_DIR` | `data/` | input files, database, backups and logs |
 | `BUDGET_DB` | `<data dir>/budget.sqlite3` | the decisions database |
 
-Categories and their report order are `CATEGORY_ORDER` in `app/config.py`; any extra category
+Categories and their report order come from `<data dir>/categories.json` (a JSON list, or
+`{"categories": [...]}`), which is git-ignored because a household's category names are personal;
+`app/config.py` ships generic placeholders that match `sample-data/` only. Any extra category
 found in the dictionary is appended.
+
+> **One list drives two things**: the category dropdowns *and* the fixed row order of the Excel
+> copy, which walks that list and sums only what it finds. A category that holds money but is
+> missing from the list therefore drops out of the pasted column while the summary above still
+> shows it — ₪240 of one real month vanished exactly that way. A test now asserts that every
+> category with money is in the order, and that the pasted total equals the classified total.
 
 ### Using it on your phone
 

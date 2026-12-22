@@ -6,7 +6,7 @@ import re
 import shutil
 import sys
 import urllib.parse
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 from typing import Any
 
@@ -62,6 +62,46 @@ router = APIRouter(prefix="/api")
 
 def ok(**payload: Any) -> dict[str, Any]:
     return {"ok": True, **payload}
+
+
+# Who put a row where it is. This is the axis of trust: the money balancing
+# says the arithmetic is right, not that the categories are. `exact` sits on
+# the app's side even though the user wrote the dictionary -- the decision
+# THIS month was the app's, and a dictionary key quietly catching the wrong
+# merchant is exactly the mistake this is meant to surface.
+# A split parent is represented by its parts, which are also rows in the
+# frame. Counting both would inflate "total in the files" by the split amount,
+# so the parent is left out of every figure that sums money.
+def _not_split_parent(frame: pd.DataFrame) -> pd.Series:
+    if "is_split_parent" not in frame.columns:
+        return pd.Series(True, index=frame.index)
+    return ~frame["is_split_parent"].fillna(False).astype(bool)
+
+
+def _classified_expenses(frame: pd.DataFrame) -> pd.DataFrame:
+    """The expense rows that carry the month's total: one row per figure.
+
+    Excludes ignored rows, excluded card bills and split parents, each of
+    which is accounted for on its own line of the reconciliation.
+    """
+    if frame.empty:
+        return frame
+    return frame[
+        frame["category"].notna()
+        & ~frame["ignored"]
+        & ~_flag(frame, "excluded_from_totals")
+        & _not_split_parent(frame)
+        & (frame["direction"] == "debit")
+    ]
+
+
+DECIDED_BY_APP = ("exact", "fuzzy", "learned")
+DECIDED_BY_HUMAN = ("manual", "dictionary-write", "split", "deferred", "cash", "ignored")
+
+
+def _decided_by(frame: pd.DataFrame, who: str) -> pd.Series:
+    sources = DECIDED_BY_APP if who == "app" else DECIDED_BY_HUMAN
+    return frame["match_source"].isin(sources)
 
 
 def _flag(frame: pd.DataFrame, name: str) -> pd.Series:
@@ -500,6 +540,12 @@ def transactions(
         rows = rows[rows.get("is_settlement", False) == True]  # noqa: E712
     elif filter == "categorized":
         rows = rows[rows["category"].notna() & (~rows["ignored"])]
+    elif filter in ("app", "human"):
+        # The same population the summary counts: the classified expenses that
+        # make up the month's total. Scoped identically on both sides so the
+        # count on the summary and the length of this list can never disagree.
+        base = _classified_expenses(rows)
+        rows = base[_decided_by(base, filter)]
 
     if category:
         rows = rows[rows["category"] == category]
@@ -1100,11 +1146,9 @@ def get_range() -> dict[str, Any]:
 
 @router.put("/range")
 def put_range(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
-    from datetime import date as _date
-
     try:
-        start = _date.fromisoformat(str(body.get("start")))
-        end = _date.fromisoformat(str(body.get("end")))
+        start = date.fromisoformat(str(body.get("start")))
+        end = date.fromisoformat(str(body.get("end")))
     except (TypeError, ValueError):
         raise BadCycleKey("תאריכים לא תקינים") from None
     if end < start:
@@ -1117,6 +1161,234 @@ def put_range(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
     return ok(
         start=start.isoformat(),
         end=end.isoformat(),
+        counts={
+            "total": int(len(rows)),
+            "review": int(len(queue)),
+            "review_groups": int(queue["description_norm"].nunique()) if len(queue) else 0,
+        },
+    )
+
+
+# --- where the month starts -------------------------------------------------
+#
+# A date alone cannot settle the boundary: around the 14th-16th the statement
+# carries both the tail of one month and the head of the next, and only the
+# person who spent the money knows which transaction opens it. This offers the
+# rows in that band and remembers the answer, so next month the app proposes
+# the row after the one the last month ended on instead of asking blind.
+
+ANCHOR_BAND = (14, 15, 16)
+
+
+def _window_rows(state, window: tuple[date, date] | None) -> pd.DataFrame:
+    """The rows of a window, anchors NOT applied.
+
+    `window` lets the start-row picker preview a range the user is still
+    choosing, without committing it: the picker and the date fields now live
+    on one screen, and nudging a date must not store a range or throw away an
+    anchor until the button is pressed.
+    """
+    if window is None:
+        return pipeline.range_rows(state, anchored=False)
+    if state.df.empty:
+        return state.df
+    basis = state.df["basis_date"]
+    return state.df[(basis >= window[0]) & (basis <= window[1])]
+
+
+def _anchor_rows(state, source: str, window: tuple[date, date] | None) -> pd.DataFrame:
+    """Every row of one file, in reading order, with its window membership.
+
+    The whole file, not just the 14th-16th band: the band only decides where
+    the picker OPENS. Paging past it is the point -- a boundary does not
+    always fall on the day you expect, and an option you cannot reach is not
+    an option. ~200 rows of small JSON, so the paging is instant and local.
+    """
+    rows = state.df[state.df["source"] == source]
+    if rows.empty:
+        return rows
+    rows = pipeline.order_key(rows).sort_values("_order")
+    window = window or pipeline.active_range(state)
+    if window:
+        inside = (rows["basis_date"] >= window[0]) & (rows["basis_date"] <= window[1])
+    else:
+        inside = pd.Series(True, index=rows.index)
+    rows = rows.copy()
+    rows["_inside"] = inside
+    return rows
+
+
+def _anchor_row_json(row) -> dict[str, Any]:
+    return {
+        "id": row["id"],
+        "date": clean(row["date"]),
+        "description": row["description"],
+        "amount": money(row["amount_abs"]),
+        "direction": row["direction"],
+        "card": clean(row["card"]),
+        "in_window": bool(row.get("_inside", True)),
+    }
+
+
+def _proposed_start(state, source: str) -> tuple[str | None, str]:
+    """Next month's likely first row: the one after where last month stopped.
+
+    Returns the proposed id and a status the screen can speak plainly:
+      proposed  -- we know where the last month stopped and this follows it
+      stale     -- we remember a stopping point the new export no longer has
+      unknown   -- nothing remembered yet, so the user chooses freely
+    """
+    cursor = store.get_anchor_cursor(source)
+    if not cursor:
+        return None, "unknown"
+    ordered = pipeline.order_key(state.df[state.df["source"] == source])
+    previous = ordered[ordered["id"] == cursor]
+    if previous.empty:
+        return None, "stale"
+    after = ordered[ordered["_order"] > float(previous.iloc[0]["_order"])].sort_values("_order")
+    if after.empty:
+        return None, "stale"
+    return str(after.iloc[0]["id"]), "proposed"
+
+
+def _edge_payload(rows: pd.DataFrame, edge: str, chosen: str | None,
+                  proposed: str | None, status: str) -> dict[str, Any]:
+    """Where the picker opens for one edge, and what it already holds.
+
+    The fallback position is the row the DATES already pick -- the first in
+    the window for a start, the last for an end. Confirming without touching
+    anything then reproduces exactly what the dates alone would have done.
+    """
+    ids = list(rows["id"])
+    inside = rows[rows["_inside"]] if "_inside" in rows.columns else rows
+    default = None
+    if not inside.empty:
+        default = str(inside.iloc[0]["id"] if edge == "start" else inside.iloc[-1]["id"])
+    target = next((t for t in (chosen, proposed, default) if t and t in ids), None)
+    return {
+        "chosen": chosen,
+        "chosen_missing": bool(chosen) and chosen not in ids,
+        "proposed": proposed,
+        "status": status,
+        "index": ids.index(target) if target else 0,
+        "selected": target,
+    }
+
+
+@router.get("/start-rows")
+def start_rows(start: str | None = None, end: str | None = None) -> dict[str, Any]:
+    """The rows that could open the month, for a window chosen or merely typed.
+
+    `start`/`end` preview a range without storing it, so the merged screen can
+    show the picker for a date the user is still adjusting.
+    """
+    state = pipeline.get_state()
+    preview: tuple[date, date] | None = None
+    if start and end:
+        try:
+            preview = (date.fromisoformat(start), date.fromisoformat(end))
+        except ValueError:
+            raise BadCycleKey("תאריכים לא תקינים") from None
+        if preview[1] < preview[0]:
+            raise BadCycleKey("תאריך הסיום מוקדם מתאריך ההתחלה")
+    elif pipeline.active_range(state) is None:
+        raise BadCycleKey("לא נבחר טווח תאריכים")
+    stored = {edge: pipeline.anchors(edge) for edge in store.ANCHOR_EDGES}
+
+    sources: list[dict[str, Any]] = []
+    for source in store.ANCHOR_SOURCES:
+        rows = _anchor_rows(state, source, preview)
+        if rows.empty:
+            sources.append({"source": source, "rows": [], "start": None, "end": None})
+            continue
+        entry: dict[str, Any] = {
+            "source": source,
+            "rows": [_anchor_row_json(r) for _, r in rows.iterrows()],
+        }
+        for edge in store.ANCHOR_EDGES:
+            proposed, status = (
+                _proposed_start(state, source)
+                if edge == "start"
+                else (
+                    str(rows[rows["_inside"]].iloc[-1]["id"]) if rows["_inside"].any() else None,
+                    "proposed" if rows["_inside"].any() else "unknown",
+                )
+            )
+            entry[edge] = _edge_payload(
+                rows, edge, stored[edge].get(source), proposed, status
+            )
+        sources.append(entry)
+    return ok(
+        band=list(ANCHOR_BAND),
+        preview=bool(preview),
+        edges=list(store.ANCHOR_EDGES),
+        sources=sources,
+    )
+
+
+@router.put("/start-rows")
+def put_start_rows(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    """Pin (or release) the first and last row of the month, per source.
+
+    Passing null for an edge clears it, so that edge falls back to the date.
+    """
+    state = pipeline.get_state()
+    if pipeline.active_range(state) is None:
+        raise BadCycleKey("לא נבחר טווח תאריכים")
+
+    # Body shape: {"credit": {"start": id|null, "end": id|null}, ...}
+    for source in store.ANCHOR_SOURCES:
+        if source not in body:
+            continue
+        chosen = body.get(source) or {}
+        if not isinstance(chosen, dict):
+            raise SplitMismatch(
+                "צריך לציין התחלה וסיום לכל קובץ",
+                detail={"source": source, "got": chosen},
+            )
+        for edge in store.ANCHOR_EDGES:
+            if edge not in chosen:
+                continue
+            txn_id = chosen.get(edge)
+            if txn_id is None:
+                store.set_anchor(edge, source, None)
+                continue
+            txn_id = str(txn_id)
+            row = pipeline.find_row(state, txn_id)
+            if row is None or row["source"] != source:
+                raise UnknownTransaction(
+                    f"התנועה שנבחרה לא שייכת ל{KIND_HE.get(source, source)}",
+                    detail={"txn_id": txn_id, "source": source, "edge": edge},
+                )
+            store.set_anchor(edge, source, txn_id)
+
+    # The month must not end before it begins.
+    for source in store.ANCHOR_SOURCES:
+        ordered = pipeline.order_key(state.df[state.df["source"] == source])
+        lo = pipeline.anchors("start").get(source)
+        hi = pipeline.anchors("end").get(source)
+        lo_at, hi_at = (
+            ordered[ordered["id"] == lo]["_order"],
+            ordered[ordered["id"] == hi]["_order"],
+        )
+        if not lo_at.empty and not hi_at.empty and float(hi_at.iloc[0]) < float(lo_at.iloc[0]):
+            raise SplitMismatch(
+                f"תנועת הסיום שנבחרה ל{KIND_HE.get(source, source)} מוקדמת מתנועת ההתחלה",
+                detail={"source": source},
+            )
+
+    # Remember where this month ends, so next month can propose its start.
+    rows = pipeline.range_rows(state)
+    for source in store.ANCHOR_SOURCES:
+        in_source = pipeline.order_key(rows[rows["source"] == source])
+        store.set_anchor_cursor(
+            source,
+            str(in_source.sort_values("_order").iloc[-1]["id"]) if not in_source.empty else None,
+        )
+
+    queue = pipeline.review_queue_rows(rows)
+    return ok(
+        anchors={e: pipeline.anchors(e) for e in store.ANCHOR_EDGES},
         counts={
             "total": int(len(rows)),
             "review": int(len(queue)),
@@ -1345,22 +1617,59 @@ def finalize() -> dict[str, Any]:
     return ok(**_finalize_payload(pipeline.get_state()))
 
 
-@router.post("/finalize/amount")
-def finalize_amount(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
-    state = pipeline.get_state()
-    txn_id = str(body.get("txn_id") or "")
+def _override_amount(state, txn_id: str, raw: Any) -> float:
+    """Replace what a transaction is worth to this month.
+
+    Two quite different needs, one mechanism: a card hold the issuer has not
+    settled (the round 300 a fuel pump reserves), and a charge that was partly
+    paid back -- a shared grocery run someone reimbursed. Recording the
+    reimbursement as cash income would inflate both sides of the month; the
+    honest record is that the expense was smaller.
+    """
     row = pipeline.find_row(state, txn_id)
     if row is None:
         raise UnknownTransaction(detail={"txn_id": txn_id})
     try:
-        amount = round(float(body.get("amount")), 2)
+        amount = round(float(raw), 2)
     except (TypeError, ValueError):
-        raise SplitMismatch("סכום לא תקין", detail={"amount": body.get("amount")})
+        raise SplitMismatch("סכום לא תקין", detail={"amount": raw}) from None
     if amount <= 0:
-        raise SplitMismatch("הסכום הסופי חייב להיות גדול מאפס", detail={"amount": amount})
+        raise SplitMismatch("הסכום חייב להיות גדול מאפס", detail={"amount": amount})
+    if row.get("is_split_part"):
+        raise SplitMismatch(
+            "אי אפשר לשנות סכום של חלק מחלוקה — בטל את החלוקה קודם",
+            detail={"txn_id": txn_id},
+        )
 
     store.set_amount_override(txn_id, amount, original=float(row["amount_abs"]))
     pipeline.reapply(state)
+    return amount
+
+
+@router.put("/transactions/{txn_id}/amount")
+def put_transaction_amount(txn_id: str, body: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    """Set this month's amount for one transaction, or clear it back to the file."""
+    state = pipeline.get_state()
+    raw = body.get("amount")
+    if raw is None:
+        store.clear_amount_override(txn_id)
+        pipeline.reapply(state)
+        amount = None
+    else:
+        amount = _override_amount(state, txn_id, raw)
+    row = pipeline.find_row(state, txn_id)
+    return ok(
+        txn_id=txn_id,
+        amount=amount,
+        transaction=txn_json(row) if row is not None else None,
+    )
+
+
+@router.post("/finalize/amount")
+def finalize_amount(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    state = pipeline.get_state()
+    txn_id = str(body.get("txn_id") or "")
+    amount = _override_amount(state, txn_id, body.get("amount"))
     return ok(txn_id=txn_id, amount=amount, **_finalize_payload(state))
 
 
@@ -1390,7 +1699,14 @@ def _audit_payload(state, rows: pd.DataFrame) -> dict[str, Any]:
                 "name": info.get("name"),
                 "rows_in": info.get("rows_in"),
                 "rows_out": info.get("rows_out"),
+                # Split apart deliberately. A statement always drops its own
+                # footer, blank spacer and prose disclaimer -- those carry no
+                # date and are structure, not loss. Only a row that looked
+                # like a transaction and could not be read is a problem, and
+                # only that may hold the verdict back from green.
                 "dropped": int(sum(int(v or 0) for v in dropped.values())),
+                "dropped_structural": int(dropped.get("null_date") or 0),
+                "dropped_unreadable": int(dropped.get("bad_amount") or 0),
                 "checksum": info.get("checksum"),
             }
         )
@@ -1433,6 +1749,32 @@ def _audit_payload(state, rows: pd.DataFrame) -> dict[str, Any]:
     ]
     delta = round(window_total["total"] - sum(o["total"] for o in outcome), 2)
 
+    # Who decided, over the items that actually carry the money. The three
+    # groups are exhaustive: income needs no category, so it is named rather
+    # than left to look like an omission.
+    income_rows = real[real["direction"] == "credit"]
+    expense_rows = real[real["direction"] == "debit"]
+    # Counted over the CLASSIFIED expenses -- the rows that add up to the
+    # figure at the top of the screen, and exactly the list the counts link
+    # into. Income, ignored rows and excluded card bills each have their own
+    # line in `outcome`; folding them in here would make a number that no
+    # single list could ever show.
+    classified = _classified_expenses(real)
+    by_human = _decided_by(classified, "human")
+    by_app = _decided_by(classified, "app")
+    decided = {
+        "total": int(len(classified)),
+        "human": int(by_human.sum()),
+        "app": int(by_app.sum()),
+        "undecided": int((~by_human & ~by_app).sum()),
+    }
+
+    # IN counts file rows, OUT counts items: a split turns one row into
+    # several. Reported as an identity rather than hidden, so the two numbers
+    # never look like a bug.
+    parents = int(_flag(rows, "is_split_parent").sum())
+    parts = int(_flag(rows, "is_split_part").sum())
+
     window = pipeline.active_range(state)
     return {
         "window": {
@@ -1442,9 +1784,23 @@ def _audit_payload(state, rows: pd.DataFrame) -> dict[str, Any]:
         "files": files,
         "window_rows": window_rows,
         "window_total": window_total,
+        "items": {
+            "count": int(len(real)),
+            "income_count": int(len(income_rows)),
+            "expense_count": int(len(expense_rows)),
+        },
+        "splits": {"parents": parents, "parts": parts},
+        "decided": decided,
         "outcome": outcome,
         "delta": delta,
         "balanced": abs(delta) < 0.02,
+        # Green only when the money balances AND every file was read whole and
+        # agrees with its own footer. Anything else is not a tick.
+        "files_clean": all(
+            f["dropped_unreadable"] == 0
+            and (f["checksum"] is None or f["checksum"].get("ok") is not False)
+            for f in files
+        ),
     }
 
 
@@ -1466,14 +1822,6 @@ def summary(cycle: str | None = None) -> dict[str, Any]:
 
     queue = pipeline.review_queue_rows(rows)
     review_pending = int(len(queue))
-
-    # A split parent is represented by its parts, which are also rows in the
-    # frame. Counting both would inflate "total in the files" by the split
-    # amount, so the parent is left out of every reconciliation figure.
-    def _not_split_parent(frame: pd.DataFrame) -> pd.Series:
-        if "is_split_parent" not in frame.columns:
-            return pd.Series(True, index=frame.index)
-        return ~frame["is_split_parent"].fillna(False).astype(bool)
 
     real = rows[_not_split_parent(rows)]
 
@@ -1530,10 +1878,21 @@ def summary(cycle: str | None = None) -> dict[str, Any]:
     # to be read at a glance it was pure noise. /api/reconcile still reports
     # it in full for anyone who wants to look.
 
+    # The label names the window the figures below it actually came from.
+    # `selected_cycle` is a 15th-to-15th key that PUT /range never updates, so
+    # using it made the summary head a month the numbers were not from --
+    # October's heading over November's spending.
+    window = pipeline.active_range(state)
+    label = (
+        f"{window[0].strftime('%d/%m/%Y')} – {window[1].strftime('%d/%m/%Y')}"
+        if window
+        else cycle_label(key)
+    )
+
     return ok(
         cycle={
             "key": key,
-            "label": cycle_label(key),
+            "label": label,
             "flags": info.flags if info else [],
             "complete": info.complete if info else False,
         },

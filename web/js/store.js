@@ -28,6 +28,10 @@ const state = {
   range: null,
   rangeDraft: null,
   rangePreview: null,
+  startRows: null,
+  startDraft: null,
+  startOpen: {},
+  startView: {},
   finalize: null,
   finalDrafts: {},
   cash: null,
@@ -54,8 +58,12 @@ const state = {
 
   summary: null,
   ignoredList: null,
-  detail: null,
+  ledger: null,
+  ledgerFilter: 'all',
+  ledgerCollapsed: {},
   detailSplit: null,
+  amountEdit: null,
+  manualDraft: null,
 };
 
 const subscribers = new Set();

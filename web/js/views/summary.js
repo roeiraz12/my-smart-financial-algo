@@ -42,7 +42,7 @@ function categoryRows(summary) {
     .map((c) => {
       const width = Math.max((Math.abs(c.total) / Math.abs(max)) * 100, 1.5).toFixed(1);
       return `
-      <button class="catrow" data-category="${esc(c.category)}">
+      <div class="catrow is-static">
         <div class="cat-top">
           <span class="cat-name">${esc(c.category)}</span>
           <span class="cat-amt num">${money(c.total)}</span>
@@ -51,9 +51,8 @@ function categoryRows(summary) {
         <div class="cat-sub">
           <span class="num">${pct(c.share)}</span> ·
           <span class="num">${c.count}</span> עסקאות
-          <span class="cat-chev" aria-hidden="true">›</span>
         </div>
-      </button>`;
+      </div>`;
     })
     .join('');
 }
@@ -81,6 +80,7 @@ export function render(state) {
         <button class="btn btn-sm" id="change-cycle">שנה טווח</button>
       </div>
 
+      ${coverageStrip(summary)}
       ${warnings}
       ${
         summary.finalize?.blocking
@@ -100,6 +100,10 @@ export function render(state) {
 
       <div class="card flush catlist">${categoryRows(summary)}</div>
 
+      <button class="btn btn-md" data-back-to="/expenses" style="width:auto">
+        + הוסף הוצאה או ערוך שורה
+      </button>
+
       <button class="btn btn-primary" id="copy-numbers">העתק מספרים לאקסל</button>
       <div class="faint center">
         ${(state.categoryOrder || []).length} שורות + סה"כ, בסדר קבוע — הדבק בעמודה אחת
@@ -118,12 +122,67 @@ export function render(state) {
           <span class="strong">תזרים נטו</span>
           <span class="num strong">${summary.net >= 0 ? '+' : ''}${money(summary.net)}</span>
         </div>
-        <button class="btn btn-sm" id="see-income" style="margin-block-start:10px">הצג תנועות</button>
+        <button class="btn btn-sm" data-back-to="/income" style="margin-block-start:10px">
+          חזרה לרשימת ההכנסות
+        </button>
       </details>
 
       ${deferredSection(state, summary)}
       ${ignoredSection(state, summary)}
       ${auditSection(summary)}
+    </div>`;
+}
+
+/* Did every row get looked at?
+ *
+ * The money balancing proves the arithmetic, not the categories. What this
+ * says instead is WHO decided -- and it leads with the number that is
+ * actionable (how many the app decided, tappable) rather than the reassuring
+ * one, because a strip that always says yes is a strip nobody reads.
+ *
+ * Every number here comes from the audit, and each links to the list that
+ * contains exactly that many rows.
+ */
+function coverageStrip(summary) {
+  const audit = summary.audit;
+  if (!audit) return '';
+  const d = audit.decided || {};
+  const items = audit.items || {};
+  const clean = audit.balanced && audit.files_clean;
+
+  const verdict = clean
+    ? `<span class="chip chip-ok">✓ הכול שובץ</span>`
+    : audit.balanced
+      ? `<span class="chip chip-miss">⊘ לא אומת מול סכום הקובץ</span>`
+      : `<span class="chip chip-bad">✗ פער <span class="num">${money(audit.delta)}</span></span>`;
+
+  return `
+    <div class="coverage">
+      <div class="coverage-top">
+        ${
+          d.app
+            ? `<button class="coverage-lead" data-back-to="/expenses">
+                 <span class="num">${d.app}</span> נקבעו על ידי האפליקציה ›
+               </button>`
+            : '<span class="coverage-lead is-quiet">הכול סווג על ידך</span>'
+        }
+        ${verdict}
+      </div>
+      <div class="coverage-sub">
+        נקלטו <span class="num">${audit.window_total.count}</span> שורות ·
+        <span class="num">${items.income_count}</span> הכנסה ·
+        <span class="num">${items.expense_count}</span> הוצאה
+        ${
+          audit.splits && audit.splits.parents
+            ? ` · <span class="num">${audit.splits.parents}</span> חולקו ל-<span class="num">${audit.splits.parts}</span> חלקים`
+            : ''
+        }
+      </div>
+      ${
+        d.undecided
+          ? `<div class="coverage-open">עוד <span class="num">${d.undecided}</span> שורות בלי החלטה</div>`
+          : ''
+      }
     </div>`;
 }
 
@@ -357,7 +416,6 @@ export function mount(root) {
     if (event.target.closest('#to-queue')) return navigate('/queue');
     if (event.target.closest('#to-finalize')) return navigate('/finalize');
     if (event.target.closest('#change-cycle')) return navigate('/range');
-    if (event.target.closest('#see-income')) return navigate('/income');
 
     if (event.target.closest('#copy-numbers')) {
       const order = get().categoryOrder || [];
@@ -393,7 +451,7 @@ export function mount(root) {
       return;
     }
 
-    const row = event.target.closest('[data-category]');
-    if (row) return navigate(`/summary/${encodeURIComponent(row.dataset.category)}`);
+    const back = event.target.closest('[data-back-to]');
+    if (back) return navigate(back.dataset.backTo);
   });
 }

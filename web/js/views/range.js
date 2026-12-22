@@ -1,14 +1,23 @@
-/* #/range -- choose this month's window by hand.
+/* #/range -- which month we are working on.
  *
- * Replaces the automatic 15th-to-15th picker. The dates are seeded with the
- * latest 15-to-15 window because that is the usual cycle, but nothing is
- * locked to it. Once a window is chosen every screen is filtered to it, so a
- * neighbouring month's transactions can never appear beside this month's.
+ * One screen for one question. The dates frame the month; the start rows say
+ * where exactly it begins, because around the 14th-16th the same days carry
+ * the tail of one month and the head of the next and only the person who
+ * spent the money knows which transaction opens it.
+ *
+ * These were two screens. They were always one question, and splitting it
+ * cost a whole step in a flow the user was trying to shorten. The row picker
+ * sits collapsed to one line per file -- in most months it is a proposal to
+ * confirm, not a decision to make.
+ *
+ * Nothing here is stored until the button at the bottom: the picker previews
+ * a window through query parameters, so nudging a date cannot quietly store a
+ * range or throw away an anchor.
  */
 
 import { api } from '../api.js';
-import { esc } from '../dom.js';
-import { fullDate, money } from '../format.js';
+import { bdi, esc } from '../dom.js';
+import { SOURCE_HE, dayMonth, fullDate, money } from '../format.js';
 import { navigate } from '../router.js';
 import { get, set } from '../store.js';
 import { errorToast, toast } from '../toast.js';
@@ -19,6 +28,21 @@ const MONTHS = [
   'יולי', 'אוגוסט', 'ספטמבר', 'אוקטובר', 'נובמבר', 'דצמבר',
 ];
 
+const EDGES = ['start', 'end'];
+const EDGE_HE = { start: 'מתחיל', end: 'מסתיים' };
+const STATUS_HE = {
+  start: {
+    unknown: 'בחר מאיזו תנועה מתחיל החודש.',
+    proposed: 'לפי החודש שעבר, כאן מתחיל החודש הזה.',
+    stale: 'השורה שבה נעצר החודש שעבר לא נמצאת בייצוא החדש — בחר מחדש.',
+  },
+  end: {
+    unknown: 'בחר באיזו תנועה נגמר החודש.',
+    proposed: 'זו התנועה האחרונה שהתאריכים כוללים כרגע.',
+    stale: 'בחר באיזו תנועה נגמר החודש.',
+  },
+};
+
 /* The month a window belongs to: the one holding most of its days, so a
  * 15/09–14/10 window reads as September rather than as either edge. */
 export function windowTitle(startIso, endIso) {
@@ -26,8 +50,7 @@ export function windowTitle(startIso, endIso) {
   const start = new Date(`${startIso}T00:00:00`);
   const end = new Date(`${endIso}T00:00:00`);
   const mid = new Date((start.getTime() + end.getTime()) / 2);
-  const name = MONTHS[mid.getMonth()];
-  return `${name} ${mid.getFullYear()}`;
+  return `${MONTHS[mid.getMonth()]} ${mid.getFullYear()}`;
 }
 
 /* Formatted from the LOCAL date parts, never through toISOString().
@@ -51,11 +74,156 @@ function shiftMonth(iso, delta) {
   return isoLocal(d);
 }
 
+function draftOf(state) {
+  return state.rangeDraft || { start: state.range?.start, end: state.range?.end };
+}
+
+/* What the picker holds before the user touches it, and where it opens.
+ *
+ * Both come from the server: the stored choice if this window has one, then
+ * the proposal, then the row the dates themselves pick. Confirming without
+ * touching anything therefore reproduces exactly what the dates alone would
+ * have done.
+ */
+function seedAnchors(data) {
+  const draft = {};
+  const view = {};
+  for (const s of data.sources) {
+    draft[s.source] = {};
+    for (const edge of EDGES) {
+      if (!s[edge]) continue;
+      draft[s.source][edge] = s[edge].selected || null;
+      view[`${s.source}:${edge}`] = s[edge].index || 0;
+    }
+  }
+  return { draft, view };
+}
+
+function rowById(source, id) {
+  return (source.rows || []).find((r) => r.id === id) || null;
+}
+
+function pickedLabel(source, picked) {
+  const item = rowById(source, picked);
+  return item ? `${dayMonth(item.date)} · ${item.description}` : 'לא נבחרה תנועה';
+}
+
+/* Three adjacent transactions, and arrows to walk the file.
+ *
+ * Not the 14th-16th band alone: that only decides where this opens. A
+ * boundary does not always fall on the day you expect, and the arrows are
+ * what make every row reachable instead of only the ones we guessed at. */
+const WINDOW = 3;
+
+function edgeRows(source, edge, picked, centre) {
+  const rows = source.rows || [];
+  const half = Math.floor(WINDOW / 2);
+  const first = Math.max(0, Math.min(centre - half, rows.length - WINDOW));
+  const shown = rows.slice(Math.max(first, 0), Math.max(first, 0) + WINDOW);
+  const atStart = first <= 0;
+  const atEnd = first + WINDOW >= rows.length;
+
+  return `
+    <div class="pager">
+      <button class="pager-btn" data-page="${esc(source.source)}:${esc(edge)}:-1"
+              ${atStart ? 'disabled' : ''} aria-label="שורות מוקדמות יותר">‹</button>
+      <div class="pager-rows">
+        ${shown
+          .map(
+            (item) => `
+          <button class="startrow ${item.id === picked ? 'is-picked' : ''}"
+                  data-pick="${esc(source.source)}" data-edge="${esc(edge)}" data-id="${esc(item.id)}"
+                  aria-pressed="${item.id === picked}">
+            <span class="startrow-mark" aria-hidden="true">${item.id === picked ? '●' : '○'}</span>
+            <span class="startrow-main">
+              <span class="startrow-desc">${bdi(item.description)}</span>
+              <span class="startrow-meta">
+                <span class="num">${esc(dayMonth(item.date))}</span>
+                ${item.card ? ` · ${bdi(item.card)}` : ''}
+                ${item.in_window ? '' : ' · <span class="out-of-range">מחוץ לטווח</span>'}
+              </span>
+            </span>
+            <span class="startrow-amount num">${money(item.amount)}</span>
+          </button>`
+          )
+          .join('')}
+      </div>
+      <button class="pager-btn" data-page="${esc(source.source)}:${esc(edge)}:1"
+              ${atEnd ? 'disabled' : ''} aria-label="שורות מאוחרות יותר">›</button>
+    </div>`;
+}
+
+function startSection(state) {
+  const data = state.startRows;
+  if (!data) return '<div class="card"><div class="spinner" role="status" aria-label="טוען"></div></div>';
+
+  const draft = state.startDraft || {};
+  const open = state.startOpen || {};
+  const view = state.startView || {};
+  const usable = data.sources.filter((s) => (s.rows || []).length);
+  if (!usable.length) {
+    return `
+      <div class="card">
+        <div class="card-title">ומאיפה עד איפה</div>
+        <p class="faint" style="margin-block-start:6px">אין תנועות בקבצים לטווח הזה.</p>
+      </div>`;
+  }
+
+  return `
+    <div class="card">
+      <div class="card-title">ומאיפה עד איפה</div>
+      <p class="faint" style="margin-block-start:4px">
+        התנועות שתבחר הן הראשונה והאחרונה של החודש. מה שמחוץ להן לא ייספר,
+        גם אם התאריך בטווח. החיצים מדפדפים בקובץ.
+      </p>
+      ${usable
+        .map(
+          (source) => `
+        <div class="startfile">
+          <div class="startfile-name">${esc(SOURCE_HE[source.source] || source.source)}</div>
+          ${EDGES.filter((edge) => source[edge])
+            .map((edge) => {
+              const info = source[edge];
+              const picked = draft[source.source]?.[edge] ?? null;
+              const key = `${source.source}:${edge}`;
+              const isOpen = Boolean(open[key]);
+              const centre = view[key] ?? info.index ?? 0;
+              return `
+              <div class="startedge">
+                <div class="startfile-head">
+                  <div class="startfile-text">
+                    <span class="startedge-label">${EDGE_HE[edge]}</span>
+                    <span class="startfile-now">${esc(pickedLabel(source, picked))}</span>
+                  </div>
+                  <button class="btn btn-sm" data-start-toggle="${esc(key)}">
+                    ${isOpen ? 'סגור' : 'שנה'}
+                  </button>
+                </div>
+                ${
+                  info.chosen_missing && !isOpen
+                    ? '<div class="startfile-note">הבחירה הקודמת כבר לא קיימת בקובץ.</div>'
+                    : ''
+                }
+                ${
+                  isOpen
+                    ? `<div class="startfile-note">${esc(STATUS_HE[edge][info.status] || STATUS_HE[edge].unknown)}</div>
+                       ${edgeRows(source, edge, picked, centre)}`
+                    : ''
+                }
+              </div>`;
+            })
+            .join('')}
+        </div>`
+        )
+        .join('')}
+    </div>`;
+}
+
 export function render(state) {
   const r = state.range;
   if (!r) return '<div class="spinner" role="status" aria-label="טוען"></div>';
 
-  const draft = state.rangeDraft || { start: r.start, end: r.end };
+  const draft = draftOf(state);
   const title = windowTitle(draft.start, draft.end);
   const bounds = r.data_bounds || {};
 
@@ -72,11 +240,10 @@ export function render(state) {
           ? `<div class="banner banner-info">
                כבר מילאת נתונים עד <strong class="num">${esc(fullDate(r.last_filled))}</strong>.
              </div>`
-          : `<div class="banner banner-info">עדיין לא סווגו נתונים — זה החודש הראשון.</div>`
+          : '<div class="banner banner-info">עדיין לא סווגו נתונים — זה החודש הראשון.</div>'
       }
 
       <div class="card">
-        <div class="card-title" style="margin-block-end:10px">טווח התאריכים</div>
         <div class="range-row">
           <label class="range-field">
             <span class="faint">מתאריך</span>
@@ -105,21 +272,7 @@ export function render(state) {
         }
       </div>
 
-      ${
-        state.rangePreview
-          ? `<div class="card pad-sm">
-               <div class="spread">
-                 <span class="muted">תנועות בטווח</span>
-                 <span class="num">${state.rangePreview.total}</span>
-               </div>
-               <div class="spread" style="margin-block-start:4px">
-                 <span class="muted">ממתינות לסיווג</span>
-                 <span class="num">${state.rangePreview.review_groups}</span>
-               </div>
-             </div>`
-          : ''
-      }
-
+      ${startSection(state)}
       ${wipeSection(state, title)}
     </div>`;
 }
@@ -176,7 +329,7 @@ function wipeSection(state, title) {
 }
 
 export function bottom(state) {
-  const draft = state.rangeDraft || state.range || {};
+  const draft = draftOf(state);
   const valid = draft.start && draft.end && draft.start <= draft.end;
   return `
     <div class="bottombar">
@@ -188,49 +341,90 @@ export function bottom(state) {
 
 export async function refresh() {
   const range = await api.getRange();
-  set({ range, rangeDraft: { start: range.start, end: range.end }, rangePreview: null });
+  set({ range, rangeDraft: { start: range.start, end: range.end }, startRows: null });
+  await loadStartRows({ start: range.start, end: range.end });
+}
+
+/* Preview the picker for a window that is only typed, not stored. */
+async function loadStartRows(draft) {
+  if (!draft.start || !draft.end || draft.start > draft.end) return;
+  try {
+    const startRows = await api.startRows(draft.start, draft.end);
+    const seeded = seedAnchors(startRows);
+    set({ startRows, startDraft: seeded.draft, startView: seeded.view });
+  } catch (error) {
+    set({ startRows: { sources: [] } });
+    errorToast(error);
+  }
+}
+
+function setDraft(draft) {
+  set({ rangeDraft: draft, startRows: null, startOpen: {}, startView: {} });
+  loadStartRows(draft);
 }
 
 export function mountBottom(el) {
   el.addEventListener('click', (event) => {
-    if (event.target.closest('#range-go')) applyRange();
+    if (event.target.closest('#range-go')) applyAll();
   });
 }
 
 export function mount(root) {
   root.addEventListener('change', (event) => {
     if (event.target.id !== 'range-start' && event.target.id !== 'range-end') return;
-    const draft = {
+    setDraft({
       start: root.querySelector('#range-start').value,
       end: root.querySelector('#range-end').value,
-    };
-    set({ rangeDraft: draft, rangePreview: null });
+    });
   });
 
   root.addEventListener('click', async (event) => {
+    const toggle = event.target.closest('[data-start-toggle]');
+    if (toggle) {
+      const key = toggle.dataset.startToggle;
+      const open = { ...(get().startOpen || {}) };
+      open[key] = !open[key];
+      return set({ startOpen: open });
+    }
+
+    const page = event.target.closest('[data-page]');
+    if (page) {
+      const [source, edge, step] = page.dataset.page.split(':');
+      const key = `${source}:${edge}`;
+      const rows = (get().startRows?.sources || []).find((s) => s.source === source)?.rows || [];
+      const current = get().startView?.[key] ?? 0;
+      const next = Math.max(0, Math.min(current + Number(step), rows.length - 1));
+      return set({ startView: { ...(get().startView || {}), [key]: next } });
+    }
+
+    const pick = event.target.closest('[data-pick]');
+    if (pick) {
+      const { pick: source, edge } = pick.dataset;
+      const draft = { ...(get().startDraft || {}) };
+      draft[source] = { ...(draft[source] || {}), [edge]: pick.dataset.id || null };
+      return set({ startDraft: draft });
+    }
+
+    const shift = event.target.closest('[data-shift]');
+    if (shift) {
+      const draft = draftOf(get());
+      return setDraft({
+        start: shiftMonth(draft.start, Number(shift.dataset.shift)),
+        end: shiftMonth(draft.end, Number(shift.dataset.shift)),
+      });
+    }
+
     if (event.target.closest('#wipe-start')) return set({ wipePending: true });
     if (event.target.closest('#wipe-cancel')) return set({ wipePending: false });
     if (event.target.closest('#wipe-confirm')) {
       try {
         const result = await api.clearWindow();
         await api.parse({});
-        const range = await api.getRange();
-        set({
-          wipePending: false,
-          range,
-          rangeDraft: { start: range.start, end: range.end },
-          rangePreview: null,
-          queue: [],
-          qIndex: 0,
-          qDone: 0,
-          summary: null,
-          ignoredList: null,
-          detail: null,
-          cash: null,
-          finalize: null,
-        });
+        set({ wipePending: false, queue: [], qIndex: 0, qDone: 0, summary: null,
+              ignoredList: null, detail: null, cash: null, finalize: null });
         sessionStorage.removeItem('budget.session.v1');
         undo.clear();
+        await refresh();
         const d = result.deleted;
         const n = d.assign + d.ignore + d.splits + d.cash + (d.amounts || 0);
         toast(`נמחקו ${n} רשומות — אפשר למיין מחדש`, { ms: 3500 });
@@ -238,38 +432,20 @@ export function mount(root) {
         set({ wipePending: false });
         errorToast(error);
       }
-      return;
     }
-
-    const shift = event.target.closest('[data-shift]');
-    if (shift) {
-      const delta = Number(shift.dataset.shift);
-      const draft = get().rangeDraft || get().range;
-      set({
-        rangeDraft: { start: shiftMonth(draft.start, delta), end: shiftMonth(draft.end, delta) },
-        rangePreview: null,
-      });
-      return;
-    }
-
-    if (event.target.closest('#range-go')) applyRange();
   });
 }
 
-async function applyRange() {
-  const draft = get().rangeDraft || get().range;
+/* One button, both answers: the window, then the row each file starts on. */
+async function applyAll() {
+  const draft = draftOf(get());
   try {
-    const result = await api.setRange(draft.start, draft.end);
+    await api.setRange(draft.start, draft.end);
+    const result = await api.setStartRows(get().startDraft || {});
     set({
       range: { ...get().range, ...draft, chosen: true },
-      rangePreview: result.counts,
-      // The window changed, so anything already fetched is about to be wrong.
-      queue: [],
-      qIndex: 0,
-      qDone: 0,
-      summary: null,
-      ignoredList: null,
-      detail: null,
+      // The window just changed shape, so anything already fetched is stale.
+      queue: [], qIndex: 0, qDone: 0, summary: null, ignoredList: null, detail: null,
     });
     sessionStorage.removeItem('budget.session.v1');
     navigate(result.counts.review > 0 ? '/queue' : '/finalize');

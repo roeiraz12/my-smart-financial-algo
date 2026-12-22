@@ -15,7 +15,7 @@ import * as cashView from './views/cash.js';
 import * as dictView from './views/dictionary.js';
 import * as queueView from './views/review-queue.js';
 import * as summaryView from './views/summary.js';
-import * as detailView from './views/category-detail.js';
+import * as ledgerView from './views/ledger.js';
 import * as downView from './views/server-down.js';
 
 const viewEl = document.getElementById('view');
@@ -26,13 +26,13 @@ const actionEl = document.getElementById('topbar-action');
 
 const VIEWS = {
   '/load': { module: loadView, title: 'טעינת קבצים', back: null },
-  '/range': { module: rangeView, title: 'טווח התאריכים', back: '/load' },
+  '/range': { module: rangeView, title: 'החודש שנעבוד עליו', back: '/load' },
   '/queue': { module: queueView, title: 'תור סיווג', back: '/range' },
   '/finalize': { module: finalizeView, title: 'סגירת החודש', back: '/queue' },
   '/cash': { module: cashView, title: 'מזומן', back: '/finalize' },
-  '/summary': { module: summaryView, title: 'סיכום', back: '/cash' },
-  '/summary/:category': { module: detailView, title: 'פירוט קטגוריה', back: '/summary' },
-  '/income': { module: detailView, title: 'הכנסות', back: '/summary' },
+  '/income': { module: ledgerView, title: 'הכנסות', back: '/cash' },
+  '/expenses': { module: ledgerView, title: 'הוצאות', back: '/income' },
+  '/summary': { module: summaryView, title: 'סיכום', back: '/expenses' },
   '/dictionary': { module: dictView, title: 'עריכת המילון', back: '/load' },
   '/server-down': { module: downView, title: 'אין חיבור', back: null },
 };
@@ -195,16 +195,16 @@ route('/summary', guard(async () => {
   await summaryView.refresh(get());
 }));
 
-route('/summary/:category', guard(async ({ params }) => {
-  set({ route: '/summary/:category' });
+route('/income', guard(async () => {
+  set({ route: '/income', ledger: null });
   if (!(await ensureParsed())) return;
-  await detailView.refresh(get(), { category: params.category });
+  await ledgerView.refresh(get());
 }));
 
-route('/income', guard(async () => {
-  set({ route: '/income' });
+route('/expenses', guard(async () => {
+  set({ route: '/expenses', ledger: null });
   if (!(await ensureParsed())) return;
-  await detailView.refresh(get(), { income: true });
+  await ledgerView.refresh(get());
 }));
 
 route('/server-down', () => set({ route: '/server-down' }));

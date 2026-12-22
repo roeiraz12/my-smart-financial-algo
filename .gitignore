@@ -2,6 +2,7 @@
 data/
 demo-data/
 issuers.json
+categories.json
 
 # Anything the app writes if it is ever pointed straight at sample-data/.
 sample-data/archive/
