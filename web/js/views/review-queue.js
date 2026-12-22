@@ -143,7 +143,7 @@ export function render(state) {
 
       <div class="actions-primary">
         <button class="btn btn-primary" id="act-once" ${preselect ? '' : 'disabled'}
-                aria-disabled="${preselect ? 'false' : 'true'}">סווג הוצאה</button>
+                aria-disabled="${preselect ? 'false' : 'true'}">סווג רק הפעם</button>
         <div class="actions-secondary">
           <button class="btn btn-md" id="act-remember" ${preselect ? '' : 'disabled'}
                   aria-disabled="${preselect ? 'false' : 'true'}">🔖 שמור וזכור להבא</button>
@@ -154,7 +154,7 @@ export function render(state) {
 
       <div class="kbd-hints faint center">
         <span class="num">1</span>–<span class="num">9</span> קטגוריה ·
-        Enter סווג · Shift+Enter שמור למילון · S חלוקה · Esc התעלם · Ctrl+Z בטל
+        Enter סווג רק הפעם · Shift+Enter שמור וזכור · S חלוקה · Esc התעלם · Ctrl+Z בטל
       </div>
     </div>`;
 }
@@ -507,6 +507,10 @@ export function mount(root) {
         txn_ids: group.ids,
         category,
         write_dictionary: Boolean(remember),
+        // Only "שמור וזכור להבא" teaches the merchant; a plain classify is a
+        // one-off. Explicit, because the server never infers it from
+        // write_dictionary (a locked dictionary must not cost the learning).
+        remember: Boolean(remember),
       });
 
       let message = `${group.description} → ${category}`;
@@ -556,6 +560,9 @@ export function mount(root) {
               category: selectedCategory() || state.qCategory,
               write_dictionary: true,
               on_conflict: 'keep_existing',
+              // "classify only, without changing the dictionary": a one-off,
+              // so no `remember` -- this re-save also un-teaches the attempt
+              // the conflicting request had already stored.
             });
             await refresh(get());
             toast('סווג ללא שינוי במילון');

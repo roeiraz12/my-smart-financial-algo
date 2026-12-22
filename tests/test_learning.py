@@ -36,7 +36,8 @@ def balances(rec) -> bool:
 def test_keyless_category_is_assignable_and_learned(api, sample):
     rows_before = dict_rows(sample["dictionary"])
     target = queue(api)[0]
-    r = api.post("/api/decisions/assign", json={"txn_ids": target["ids"], "category": "קוסמטיקה + פארם"})
+    r = api.post("/api/decisions/assign", json={"txn_ids": target["ids"], "category": "קוסמטיקה + פארם",
+                                                "remember": True})
     assert r.status_code == 200
     assert dict_rows(sample["dictionary"]) == rows_before          # no dictionary write
 
@@ -47,7 +48,7 @@ def test_keyless_category_is_assignable_and_learned(api, sample):
     assert store.learned_mappings().get(key) == "קוסמטיקה + פארם"
 
     # The most recent decision wins...
-    api.post("/api/decisions/assign", json={"txn_ids": target["ids"], "category": "פנאי"})
+    api.post("/api/decisions/assign", json={"txn_ids": target["ids"], "category": "פנאי", "remember": True})
     assert store.learned_mappings().get(key) == "פנאי"
     # ...and clearing it forgets the merchant.
     for tid in target["ids"]:
@@ -58,7 +59,7 @@ def test_keyless_category_is_assignable_and_learned(api, sample):
 def test_learned_merchant_is_applied_in_other_cycles(api):
     """Classify a merchant once; its rows in another month follow."""
     group = next(g for g in queue(api) if g["description"] == "ZOOMIX DIGITAL")
-    api.post("/api/decisions/assign", json={"txn_ids": group["ids"], "category": "פנאי"})
+    api.post("/api/decisions/assign", json={"txn_ids": group["ids"], "category": "פנאי", "remember": True})
     api.put("/api/cycle", json={"key": "2026-09-15"})
     api.post("/api/parse", json={"force": True})
     other = api.get("/api/transactions", params={"filter": "all", "cycle": "2026-09-15", "limit": 500}).json()
@@ -138,7 +139,7 @@ def test_split_group_total(api):
 def test_delete_cycle_work(api):
     items = queue(api)
     for g in items[:3]:
-        api.post("/api/decisions/assign", json={"txn_ids": g["ids"], "category": "מכולת"})
+        api.post("/api/decisions/assign", json={"txn_ids": g["ids"], "category": "מכולת", "remember": True})
     api.post("/api/decisions/ignore", json={"txn_ids": items[3]["ids"]})
     seeded = api.get("/api/decisions/by-cycle").json()["cycles"]
     assert seeded and seeded[0]["total"] >= 4
@@ -328,8 +329,9 @@ def test_ignore_keeps_learning_and_restores_exact_category(api):
     rows = pipeline.range_rows(pipeline.get_state())
     pick = rows[rows["category"].notna() & (rows["direction"] == "debit") & (~rows["is_split_part"].astype(bool))]
     rid = str(pick.iloc[0]["id"])
-    api.post("/api/decisions/assign", json={"txn_ids": [rid], "category": "ילדים"})
+    api.post("/api/decisions/assign", json={"txn_ids": [rid], "category": "ילדים", "remember": True})
     learned_before = dict(store.learned_mappings())
+    assert learned_before.get(normalize_text(str(pick.iloc[0]["description"]))) == "ילדים"
     api.post("/api/decisions/ignore", json={"txn_ids": [rid]})
     assert store.learned_mappings() == learned_before
     back = api.delete(f"/api/decisions/{rid}", params={"remove_dictionary_row": 0}).json()
@@ -346,6 +348,114 @@ def test_locked_dictionary_never_costs_the_classification(api, sample):
     assert store.get_decision(gid[0]) is not None
     assert r.json()["dictionary"]["status"] == "failed"
     assert store.get_decision(gid[0])["wrote_dict"] == 0
+
+
+# --- 12: only "שמור וזכור להבא" teaches -----------------------------------------
+
+def test_plain_assign_is_a_one_off(api):
+    group = next(g for g in queue(api) if g["description"] == "ZOOMIX DIGITAL")
+    r = api.post("/api/decisions/assign", json={"txn_ids": group["ids"], "category": "פנאי"})
+    assert r.status_code == 200
+    assert all(store.get_decision(t)["remember"] == 0 for t in group["ids"])
+    assert normalize_text(group["description"]) not in store.learned_mappings()
+    # Stored for the transaction itself...
+    detail = api.get(f"/api/transactions/{group['ids'][0]}").json()["transaction"]
+    assert detail["category"] == "פנאי" and detail["is_manual"]
+    # ...but the same merchant in another month is untouched.
+    api.put("/api/cycle", json={"key": "2026-09-15"})
+    other = api.get("/api/transactions", params={"filter": "all", "cycle": "2026-09-15", "limit": 500}).json()
+    rows = [t for t in other["items"] if t["description"] == "ZOOMIX DIGITAL"]
+    assert rows and all(t["match_source"] != "learned" for t in rows)
+
+
+def test_remember_is_learned_and_plain_reassign_unteaches(api):
+    target = queue(api)[0]
+    key = normalize_text(target["description"])
+    api.post("/api/decisions/assign", json={"txn_ids": target["ids"], "category": "פנאי", "remember": True})
+    assert store.learned_mappings().get(key) == "פנאי"
+    # Re-classifying with plain "סווג" is how a wrongly learned merchant is fixed.
+    api.post("/api/decisions/assign", json={"txn_ids": target["ids"], "category": "מכולת"})
+    assert key not in store.learned_mappings()
+    assert store.get_decision(target["ids"][0])["category"] == "מכולת"
+
+
+def test_remember_survives_a_locked_dictionary(api, sample):
+    lock = sample["dictionary"].parent / ("~$" + sample["dictionary"].name)
+    lock.write_bytes(b"")
+    target = queue(api, limit=5)[0]
+    r = api.post("/api/decisions/assign", json={"txn_ids": target["ids"], "category": "מכולת",
+                                                "write_dictionary": True, "remember": True})
+    assert r.status_code == 200 and r.json()["dictionary"]["status"] == "failed"
+    assert store.get_decision(target["ids"][0])["wrote_dict"] == 0
+    assert store.learned_mappings().get(normalize_text(target["description"])) == "מכולת"
+
+
+def test_write_dictionary_alone_does_not_teach(api):
+    """The conflict fallback ("classify only, without changing the dictionary")
+    sends write_dictionary + keep_existing and no remember: a one-off."""
+    target = queue(api)[0]
+    key = normalize_text(target["description"])
+    # As in the app: the conflicting "remember" request had already been stored...
+    api.post("/api/decisions/assign", json={"txn_ids": target["ids"], "category": "פנאי", "remember": True})
+    assert store.learned_mappings().get(key) == "פנאי"
+    # ...and the fallback re-saves it as a one-off.
+    r = api.post("/api/decisions/assign", json={"txn_ids": target["ids"], "category": "פנאי",
+                                                "write_dictionary": True, "on_conflict": "keep_existing"})
+    assert r.status_code == 200
+    assert store.get_decision(target["ids"][0])["remember"] == 0
+    assert key not in store.learned_mappings()
+
+
+def _old_schema() -> str:
+    line = "  remember       INTEGER NOT NULL DEFAULT 0 CHECK (remember IN (0,1)),\n"
+    assert line in store.SCHEMA
+    return store.SCHEMA.replace(line, "")
+
+
+def test_remember_migration_grandfathers_existing_decisions_once(tmp_path, monkeypatch):
+    import sqlite3
+    from types import SimpleNamespace
+
+    db = tmp_path / "old.sqlite3"
+    with sqlite3.connect(db) as conn:
+        conn.executescript(_old_schema())
+        conn.execute("INSERT INTO schema_meta(key, value) VALUES('schema_version', '1')")
+        conn.execute(
+            "INSERT INTO decisions(txn_id, action, category, source_kind, txn_date, cycle_key, "
+            "description, amount_abs, direction) VALUES "
+            "('old-assign', 'assign', 'מכולת', 'credit', '2026-10-01', '2026-09-15', 'OLD SHOP', 10, 'debit'),"
+            "('old-ignore', 'ignore', NULL, 'credit', '2026-10-02', '2026-09-15', 'OTHER SHOP', 5, 'debit')"
+        )
+    conn.close()
+    monkeypatch.setattr(store, "DB_PATH", db)
+
+    store.init_db()
+    with store.connect() as conn:
+        got = {r["txn_id"]: r["remember"] for r in conn.execute("SELECT txn_id, remember FROM decisions")}
+        version = conn.execute("SELECT value FROM schema_meta WHERE key='schema_version'").fetchone()[0]
+    assert got == {"old-assign": 1, "old-ignore": 0}
+    assert version == "2"
+    assert list((tmp_path / "backups").glob("budget_*.sqlite3"))       # backed up first
+    assert store.learned_mappings() == {normalize_text("OLD SHOP"): "מכולת"}
+
+    row = SimpleNamespace(source="credit", date="2026-10-03", cycle_key="2026-09-15",
+                          description="NEW SHOP", amount_abs=7.0, direction="debit", card=None)
+    store.upsert_assign("new-plain", "פנאי", row=row, auto_category=None, auto_source=None,
+                        auto_score=None, auto_key=None)
+    store.init_db()                                                     # a later startup
+    assert store.get_decision("new-plain")["remember"] == 0
+    assert store.get_decision("old-assign")["remember"] == 1
+    assert normalize_text("NEW SHOP") not in store.learned_mappings()
+
+
+def test_fresh_db_has_remember_column(tmp_path, monkeypatch):
+    monkeypatch.setattr(store, "DB_PATH", tmp_path / "fresh.sqlite3")
+    store.init_db()
+    with store.connect() as conn:
+        cols = {r["name"] for r in conn.execute("PRAGMA table_info(decisions)")}
+        version = conn.execute("SELECT value FROM schema_meta WHERE key='schema_version'").fetchone()[0]
+    assert "remember" in cols and version == "2"
+    assert not (tmp_path / "backups").exists()                          # nothing to back up
 
 
 def test_consecutive_db_backups_are_distinct(api):

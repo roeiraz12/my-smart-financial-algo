@@ -30,7 +30,7 @@ DB_PATH = Path(os.environ.get("BUDGET_DB") or (DATA_DIR / "budget.sqlite3"))
 # stored decision.
 NORM_VERSION = "1"
 ID_RECIPE = "blake2b8:source|date|desc_norm|amt2|card|ordinal"
-SCHEMA_VERSION = "1"
+SCHEMA_VERSION = "2"
 
 
 # The canonical category set and its report order. Single source of truth for

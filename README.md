@@ -72,13 +72,15 @@ vanilla-JS PWA, the Excel write-back, and the test suite.
   are disabled, and every write must come from the app's own origin.
 - **Smart, self-learning classification.** A fixed precedence, from strongest evidence to weakest:
   **your decision on that exact transaction > a learned merchant mapping > an exact dictionary
-  match > a fuzzy match (≥ 90) behind four guards**. Every decision is remembered and applied to
-  the same merchant in every other month, so the review queue shrinks to merchants you have
-  genuinely never seen. The fuzzy layer uses `rapidfuzz` token-set scoring, but the guards matter
-  more than the threshold: branch suffixes are trimmed, short keys are excluded, a match must share
-  a *discriminative* token (tokens the dictionary itself shows are generic do not count), and two
-  near-tied keys that disagree are treated as a coin flip, not a match. Scores of 80–89 become a
-  suggestion, never an automatic assignment.
+  match > a fuzzy match (≥ 90) behind four guards**. A decision saved with *שמור וזכור להבא* is
+  remembered and applied to the same merchant in every other month, so the review queue shrinks to
+  merchants you have genuinely never seen; a plain *סווג רק הפעם* is a one-off for that
+  transaction, for purchases whose category comes from the occasion rather than the shop. The
+  fuzzy layer uses `rapidfuzz` token-set scoring, but the guards matter more than the threshold:
+  branch suffixes are trimmed, short keys are excluded, a match must share a *discriminative*
+  token (tokens the dictionary itself shows are generic do not count), and two near-tied keys that
+  disagree are treated as a coin flip, not a match. Scores of 80–89 become a suggestion, never an
+  automatic assignment.
 - **Per-issuer double-count handling.** The bank statement carries each card's monthly bill, whose
   line items are already in the itemized card export. A bill is excluded **only when an itemized file
   covers that issuer**; a card with no itemized export keeps its bill as a normal expense, because
@@ -172,8 +174,9 @@ All screenshots use the synthetic sample data (390×844 viewport, 2×).
   instead" option: the picker already opens on the dates' own answer, so leaving it alone and
   leaving it to the dates are the same thing. Rows the dates exclude are marked `מחוץ לטווח`, so
   it is visible when a pick will move the month's total.
-- **Review queue** — one merchant per card, grouped across the month. Classify once and remember
-  (*סווג הוצאה*), also write it into the Excel dictionary (*שמור וזכור להבא*), split across
+- **Review queue** — one merchant per card, grouped across the month. Classify this transaction
+  only (*סווג רק הפעם*), classify and remember the merchant for every month while also writing it
+  into the Excel dictionary (*שמור וזכור להבא*), split across
   categories (*חלק הוצאה*, including "this part belongs to next month"), or ignore. Keyboard
   shortcuts and a global undo.
 - **Month closing** — asks only the two questions the files cannot answer: the final amount of a

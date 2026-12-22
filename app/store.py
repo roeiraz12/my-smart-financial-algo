@@ -33,6 +33,7 @@ CREATE TABLE IF NOT EXISTS decisions (
   note           TEXT,
   wrote_dict     INTEGER NOT NULL DEFAULT 0 CHECK (wrote_dict IN (0,1)),
   overrides_auto INTEGER NOT NULL DEFAULT 0 CHECK (overrides_auto IN (0,1)),
+  remember       INTEGER NOT NULL DEFAULT 0 CHECK (remember IN (0,1)),
   prev_category  TEXT,
   prev_source    TEXT,
   prev_score     REAL,
@@ -164,6 +165,54 @@ def init_db() -> None:
                 "ON CONFLICT(key) DO NOTHING",
                 (key, value),
             )
+    _migrate_remember_column()
+
+
+_REMEMBER_DDL = (
+    "ALTER TABLE decisions ADD COLUMN remember "
+    "INTEGER NOT NULL DEFAULT 0 CHECK (remember IN (0,1))"
+)
+
+
+def _has_remember(conn: sqlite3.Connection) -> bool:
+    return any(r["name"] == "remember" for r in conn.execute("PRAGMA table_info(decisions)"))
+
+
+def _migrate_remember_column() -> None:
+    """Add `decisions.remember` to a database created before it existed.
+
+    Only "שמור וזכור להבא" teaches a merchant now. Every decision stored
+    before this column existed was taught under the old rule, so those rows are
+    grandfathered to remember=1 -- once, in the same transaction that adds the
+    column. The column's presence is the marker: on every later startup the
+    check below finds it and nothing runs, so a later one-off classification
+    is never promoted to a learned one.
+    """
+    with connect() as conn:
+        if _has_remember(conn):
+            return
+        has_rows = conn.execute("SELECT 1 FROM decisions LIMIT 1").fetchone() is not None
+    if has_rows:
+        # This rewrites user data. backup_db() opens its own connection and
+        # never calls init_db(), so there is no recursion.
+        backup_db()
+    with connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            # Re-checked under the write lock: a second process starting at
+            # the same moment must not grandfather rows twice.
+            if not _has_remember(conn):
+                conn.execute(_REMEMBER_DDL)
+                conn.execute("UPDATE decisions SET remember = 1 WHERE category IS NOT NULL")
+                conn.execute(
+                    "INSERT INTO schema_meta(key, value) VALUES('schema_version', ?) "
+                    "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                    (SCHEMA_VERSION,),
+                )
+            conn.execute("COMMIT")
+        except BaseException:
+            conn.execute("ROLLBACK")
+            raise
 
 
 def meta_mismatch() -> dict[str, Any] | None:
@@ -281,7 +330,12 @@ def upsert_assign(
     auto_key: str | None,
     wrote_dict: bool = False,
     note: str | None = None,
+    remember: bool = False,
 ) -> dict[str, Any]:
+    """Store a classification. `remember` is the user's intent ("שמור וזכור
+    להבא"), not whether the dictionary write succeeded: only a remembered
+    decision teaches the merchant (see `learned_mappings`). Re-assigning
+    without it un-teaches this transaction."""
     overrides_auto = bool(auto_category) and auto_source in ("exact", "fuzzy")
     snap = _snapshot(row)
     with connect() as conn:
@@ -291,15 +345,16 @@ def upsert_assign(
         conn.execute(
             """
             INSERT INTO decisions(
-                txn_id, action, category, note, wrote_dict, overrides_auto,
+                txn_id, action, category, note, wrote_dict, overrides_auto, remember,
                 prev_category, prev_source, prev_score, prev_key,
                 source_kind, txn_date, cycle_key, description, amount_abs, direction, card,
                 last_seen_at)
-            VALUES(?, 'assign', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
+            VALUES(?, 'assign', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
             ON CONFLICT(txn_id) DO UPDATE SET
                 action='assign', category=excluded.category, note=excluded.note,
                 wrote_dict=MAX(decisions.wrote_dict, excluded.wrote_dict),
                 overrides_auto=excluded.overrides_auto,
+                remember=excluded.remember,
                 prev_category=excluded.prev_category, prev_source=excluded.prev_source,
                 prev_score=excluded.prev_score, prev_key=excluded.prev_key,
                 cycle_key=excluded.cycle_key, updated_at=datetime('now'),
@@ -311,6 +366,7 @@ def upsert_assign(
                 note,
                 int(wrote_dict),
                 int(overrides_auto),
+                int(bool(remember)),
                 auto_category,
                 auto_source,
                 auto_score,
@@ -332,6 +388,7 @@ def upsert_assign(
                     "key": auto_key,
                 },
                 "wrote_dict": wrote_dict,
+                "remember": bool(remember),
             },
         )
     return {"overrides_auto": overrides_auto, "prev": dict(prev) if prev else None}
@@ -345,6 +402,9 @@ def upsert_ignore(txn_id: str, *, row: Any, note: str | None = None) -> dict[str
     made `החזר` a lie: the transaction came back with whatever the matcher
     would guess today rather than what the user had decided, and the merchant
     was un-learned everywhere else at the same time.
+
+    `remember` is left as it was for the same reason: an ignore keeps whatever
+    the previous assign taught. A brand-new ignore row teaches nothing (0).
     """
     snap = _snapshot(row)
     with connect() as conn:
@@ -531,13 +591,16 @@ def apply_decisions(df: pd.DataFrame) -> pd.DataFrame:
 def learned_mappings() -> dict[str, str]:
     """Merchant -> category, learned from the user's own past decisions.
 
-    This is what makes the app get quieter every month. Without it, `סווג הוצאה`
-    teaches nothing and the same merchant is re-classified from scratch every
-    cycle -- which is the actual reason the review queue stays long, since the
-    dictionary holds a few dozen keys against far more merchants.
+    This is what makes the app get quieter every month. Only decisions the
+    user stored with "שמור וזכור להבא" (remember = 1) teach: a plain
+    "סווג רק הפעם" is a one-off for that transaction and is never applied to
+    the same merchant elsewhere -- some purchases are classified by context
+    (e.g. a pharmacy run that belongs to a one-time event), not by the shop.
+    Decisions stored before this rule existed were grandfathered to remember=1.
 
-    Most-recent-wins, so correcting a merchant once updates it everywhere and
-    un-learning is just deciding again. Derived from `decisions`, so there is
+    Most-recent-wins among remembered decisions, so correcting a merchant with
+    "שמור וזכור" updates it everywhere, and re-classifying a remembered
+    transaction with plain "סווג" un-teaches it. Derived from `decisions`, so there is
     no second store to keep in sync.
     """
     from .textnorm import normalize_text
@@ -549,7 +612,7 @@ def learned_mappings() -> dict[str, str]:
             # one transaction must not send every other month's rows of the
             # same shop back to the queue.
             "SELECT description, category FROM decisions "
-            "WHERE category IS NOT NULL "
+            "WHERE category IS NOT NULL AND remember = 1 "
             "ORDER BY updated_at ASC, rowid ASC"
         ).fetchall()
 

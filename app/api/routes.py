@@ -671,6 +671,12 @@ def assign(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
     # raised, nothing was ever stored, and the tap the user had just made was
     # lost -- the one outcome the README promises cannot happen. The write is
     # the fragile half, so it comes after the half that must not fail.
+    #
+    # `remember` is the user's explicit "שמור וזכור להבא" and is the only
+    # thing that teaches the merchant. Never inferred from `write_dictionary`:
+    # the conflict fallback writes the dictionary yet must not teach, and a
+    # locked dictionary must not cost the learning.
+    remember = bool(body.get("remember"))
     result: dict[str, Any] = {}
     for row in rows:
         result = store.upsert_assign(
@@ -683,6 +689,7 @@ def assign(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
             auto_key=clean(row.get("auto_key")),
             wrote_dict=False,
             note=body.get("note"),
+            remember=remember,
         )
 
     dictionary_result: dict[str, Any] = {"attempted": False}
